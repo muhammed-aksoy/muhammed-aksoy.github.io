@@ -170,8 +170,11 @@ async function run() {
   ok("split word spans hidden from AT", wordsHidden);
 
   // ── 8. Background field is pointer-reactive ───────────────────────────
-  ok("radar canvas present", !!D.getElementById("radar-canvas"));
-  ok("canvas is aria-hidden", D.getElementById("radar-canvas").getAttribute("aria-hidden") === "true");
+  const field = D.getElementById("particle-canvas");
+  ok("particle canvas present", !!field);
+  ok("canvas is aria-hidden", field && field.getAttribute("aria-hidden") === "true");
+  ok("canvas ignores pointer events",
+     field && W.getComputedStyle(field).pointerEvents === "none");
 
   const pass = results.filter(r => r[0] === "PASS").length;
   const fail = results.filter(r => r[0] === "FAIL").length;

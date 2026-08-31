@@ -169,175 +169,133 @@
 
 
 
+
   // ═════════════════════════════════════════════════════════════════════════
-  // GREEN POINT MATRIX — background field
+  // PARTICLE NETWORK — background field
   //
-  // A jittered matrix of green points that breathe independently. No sweep,
-  // no beam, no decision chips: the field is texture, not narrative, and it
-  // never competes with the content in front of it.
+  // The original field from commit 4182e81, restored: green nodes drifting
+  // over a dark ground, cyan links drawn between any pair close enough, and
+  // the whole graph pulled toward the cursor. The attraction is the point of
+  // it — the network leans into the pointer and settles back when it leaves.
   //
-  // Green is a deliberate exception to the monochrome system and is scoped to
-  // this file — it never enters the token set, so nothing in the interface
-  // inherits it.
+  // Green and cyan are a deliberate exception to the monochrome system and
+  // are scoped to this function. They never enter the token set, so nothing
+  // in the interface inherits them.
   //
-  // ALPHAS ARE A CONTRAST BUDGET. Green sits at ~0.70 relative luminance
-  // against white's 1.0, so it lifts the page less than a neutral ink would
-  // at the same alpha — but the ceiling still matters. Measured after this
-  // change: the dimmest body token clears 4.5:1 over the lit field.
+  // DPR-aware, density scaled to viewport, fully stopped when hidden.
   // ═════════════════════════════════════════════════════════════════════════
 
-  function initPointField() {
-    const canvas = document.getElementById("radar-canvas");
+  function initParticles() {
+    const canvas = document.getElementById("particle-canvas");
     if (!canvas) return null;
 
     const ctx = canvas.getContext("2d", { alpha: true });
     if (!ctx) return null;
 
-    const PITCH = 19;        // matrix spacing, css px
-    const JITTER = 0.34;     // fraction of pitch a point may wander from its cell
-    const FPS = 24;          // the motion is a slow breath; no need for 60
-    const FRAME_MS = 1000 / FPS;
+    const CONNECTION_DIST = 150;
+    const MOUSE_DIST = 200;
 
-    // Dark theme carries the classic terminal green. Light theme uses a
-    // deep green instead — the bright one is invisible on paper.
-    const GREEN_DARK = "0, 255, 136";
-    const GREEN_LIGHT = "0, 102, 68";
-
-    // Pointer response. The field lifts under the cursor and settles behind
-    // it. Bounded deliberately: this brightens the exact area the reader is
-    // looking at, which is also where their text is, so REACH and LIFT are
-    // part of the contrast budget rather than taste. Measured with the
-    // cursor parked over body copy.
-    const REACH = 150;       // css px of influence
-    const REACH_SQ = REACH * REACH;
-    const LIFT = 0.05;       // peak alpha added at the cursor
-    const GROW = 0.5;        // extra radius, css px, at the cursor
-    // Brightness is the constrained resource here — it is capped by the
-    // contrast budget. Displacement is not: moving a point changes where it
-    // is drawn, not how much light it adds, so the parallax does the visible
-    // work and the glow only seasons it.
-    const PUSH = 9;          // peak displacement away from the cursor, css px
-    const EASE = 0.12;       // how quickly the field catches up to the cursor
-
-    let w = 0, h = 0, dpr = 1;
-    let points = [];
+    let particles = [];
+    let mouse = { x: -1e4, y: -1e4 };
     let frame = null;
-    let last = 0;
-    let t = 0;
-
-    // Target is where the pointer is; px/py chase it so the response glides
-    // instead of snapping. `strength` fades the whole effect in and out, so
-    // leaving the window settles rather than cuts.
-    let targetX = -9999, targetY = -9999, targetOn = 0;
-    let px = -9999, py = -9999, strength = 0;
-
-    const tone = () =>
-      document.documentElement.dataset.theme === "light" ? GREEN_LIGHT : GREEN_DARK;
-
-    function seed() {
-      points = [];
-      const cols = Math.ceil(w / PITCH) + 1;
-      const rows = Math.ceil(h / PITCH) + 1;
-
-      // Point count scales with viewport area, so an unusually tall window
-      // would otherwise cost thousands of arcs per frame. A normal viewport
-      // lands near 2,600 points and never reaches this ceiling.
-      const MAX_POINTS = 4200;
-
-      for (let r = 0; r < rows; r++) {
-        for (let c = 0; c < cols; c++) {
-          if (points.length >= MAX_POINTS) return;
-          // A sparse matrix reads as a field; a full one reads as wallpaper.
-          if (Math.random() > 0.72) continue;
-          const strong = Math.random() < 0.05;
-          points.push({
-            x: c * PITCH + (Math.random() - 0.5) * PITCH * JITTER * 2,
-            y: r * PITCH + (Math.random() - 0.5) * PITCH * JITTER * 2,
-            r: strong ? 1.5 : 1,
-            strong,
-            // Independent phase and rate, so the field never pulses in unison.
-            phase: Math.random() * Math.PI * 2,
-            rate: 0.35 + Math.random() * 0.75
-          });
-        }
-      }
-    }
+    let w = 0;
+    let h = 0;
 
     function resize() {
-      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
       w = window.innerWidth;
       h = window.innerHeight;
       canvas.width = Math.round(w * dpr);
       canvas.height = Math.round(h * dpr);
+      // Draw in CSS pixels; the transform handles the device ratio.
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
 
-    function paint(animated) {
-      const c = tone();
-      const lit = strength > 0.004;
+    function seed() {
+      // ~1 particle per 22k css-px² keeps the O(n²) link pass cheap on phones.
+      const count = Math.round(Math.min(60, Math.max(18, (w * h) / 22000)));
+      particles = Array.from({ length: count }, () => ({
+        x: Math.random() * w,
+        y: Math.random() * h,
+        vx: (Math.random() - 0.5) * 0.4,
+        vy: (Math.random() - 0.5) * 0.4,
+        r: Math.random() * 1.5 + 0.5
+      }));
+    }
+
+    // One frame of the field. `advance` is false for the reduced-motion
+    // still: same picture, no integration step and no pointer response.
+    function paint(advance) {
       ctx.clearRect(0, 0, w, h);
 
-      for (const p of points) {
-        // Breathe between a floor and a ceiling; never fully on or off.
-        const wave = animated ? (Math.sin(t * p.rate + p.phase) + 1) / 2 : 0.5;
-        let alpha = p.strong ? 0.12 + wave * 0.18 : 0.075 + wave * 0.105;
-        let radius = p.r;
-        let x = p.x, y = p.y;
+      const isDark = document.documentElement.dataset.theme !== "light";
+      const dotColor = isDark ? "0, 255, 136" : "0, 102, 68";
+      const lineColor = isDark ? "0, 212, 255" : "0, 109, 153";
 
-        if (lit) {
-          // Squared distance only — no sqrt unless the point is in range.
-          const dx = p.x - px;
-          const dy = p.y - py;
-          const d2 = dx * dx + dy * dy;
-          if (d2 < REACH_SQ) {
-            // Smooth falloff, so there is no visible edge to the influence.
-            const f = 1 - d2 / REACH_SQ;
-            const ease = f * f;
-            alpha += LIFT * ease * strength;
-            radius += GROW * ease * strength;
+      // Squared-distance comparison avoids ~n²/2 sqrt calls per frame.
+      const maxSq = CONNECTION_DIST * CONNECTION_DIST;
+      ctx.lineWidth = 0.5;
 
-            // Ease the field open around the cursor. The +0.0001 keeps a
-            // point sitting exactly under the cursor from dividing by zero.
-            const d = Math.sqrt(d2) + 0.0001;
-            const shove = PUSH * ease * strength;
-            x += (dx / d) * shove;
-            y += (dy / d) * shove;
+      for (let i = 0; i < particles.length; i++) {
+        for (let j = i + 1; j < particles.length; j++) {
+          const dx = particles[i].x - particles[j].x;
+          const dy = particles[i].y - particles[j].y;
+          const distSq = dx * dx + dy * dy;
+          if (distSq >= maxSq) continue;
+
+          const alpha = (1 - Math.sqrt(distSq) / CONNECTION_DIST) * 0.25;
+          ctx.beginPath();
+          ctx.strokeStyle = `rgba(${lineColor}, ${alpha})`;
+          ctx.moveTo(particles[i].x, particles[i].y);
+          ctx.lineTo(particles[j].x, particles[j].y);
+          ctx.stroke();
+        }
+      }
+
+      ctx.fillStyle = `rgba(${dotColor}, 0.6)`;
+      for (const p of particles) {
+        if (advance) {
+          const mdx = mouse.x - p.x;
+          const mdy = mouse.y - p.y;
+          const mDist = Math.hypot(mdx, mdy);
+          if (mDist < MOUSE_DIST && mDist > 0) {
+            const force = (1 - mDist / MOUSE_DIST) * 0.015;
+            p.vx += mdx * force;
+            p.vy += mdy * force;
           }
+
+          p.vx *= 0.99;
+          p.vy *= 0.99;
+          p.x += p.vx;
+          p.y += p.vy;
+
+          if (p.x < 0) p.x = w;
+          else if (p.x > w) p.x = 0;
+          if (p.y < 0) p.y = h;
+          else if (p.y > h) p.y = 0;
         }
 
         ctx.beginPath();
-        ctx.fillStyle = `rgba(${c}, ${alpha})`;
-        ctx.arc(x, y, radius, 0, Math.PI * 2);
+        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
         ctx.fill();
       }
     }
 
-    function draw(now) {
-      frame = requestAnimationFrame(draw);
-      if (now - last < FRAME_MS) return;
-      const dt = last ? Math.min((now - last) / 1000, 0.1) : 0.016;
-      last = now;
-      t += dt;
-
-      // Chase the cursor rather than tracking it exactly.
-      if (targetOn) {
-        if (px < -9000) { px = targetX; py = targetY; }
-        px += (targetX - px) * EASE;
-        py += (targetY - py) * EASE;
-      }
-      strength += (targetOn - strength) * EASE;
-
+    function draw() {
       paint(true);
+      frame = requestAnimationFrame(draw);
     }
 
     function start() {
       if (reduceMotion || frame !== null) return;
-      last = 0;
       frame = requestAnimationFrame(draw);
     }
 
     function stop() {
-      if (frame !== null) { cancelAnimationFrame(frame); frame = null; }
+      if (frame !== null) {
+        cancelAnimationFrame(frame);
+        frame = null;
+      }
     }
 
     let resizeTimer;
@@ -350,78 +308,53 @@
       }, 150);
     });
 
+    // Pointer events only — no attraction on touch, where there is no cursor
+    // to lean toward and the "pointer" would stick where the last tap landed.
+    // Deliberately just `hover`, as in the original: adding `pointer: fine`
+    // would quietly drop stylus and some laptop/hybrid setups that do hover.
+    if (window.matchMedia("(hover: hover)").matches) {
+      document.addEventListener("pointermove", (e) => {
+        mouse.x = e.clientX;
+        mouse.y = e.clientY;
+      }, { passive: true });
+
+      document.addEventListener("pointerleave", () => {
+        mouse.x = -1e4;
+        mouse.y = -1e4;
+      });
+
+      window.addEventListener("blur", () => {
+        mouse.x = -1e4;
+        mouse.y = -1e4;
+      });
+    }
+
     // A background tab should cost zero frames.
     document.addEventListener("visibilitychange", () => {
-      document.hidden ? stop() : start();
-      if (document.hidden) { targetOn = 0; strength = 0; }
+      if (document.hidden) stop();
+      else start();
     });
-
-    // ── Pointer response ──
-    // Only for devices with a real hovering pointer. On touch, a "cursor"
-    // would sit wherever the last tap landed and never leave, which is a
-    // stuck highlight rather than an interaction. Reduced motion opts out
-    // entirely: the field is a still texture there.
-    const finePointer = window.matchMedia("(hover: hover) and (pointer: fine)");
-
-    function onPointerMove(e) {
-      if (reduceMotion) return;
-      targetX = e.clientX;
-      targetY = e.clientY;
-      targetOn = 1;
-    }
-
-    function onPointerOut(e) {
-      // relatedTarget is null when the pointer actually leaves the window.
-      if (e.relatedTarget === null || e.type !== "pointerout") targetOn = 0;
-    }
-
-    function bindPointer() {
-      if (!finePointer.matches || reduceMotion) return;
-      window.addEventListener("pointermove", onPointerMove, { passive: true });
-      window.addEventListener("pointerout", onPointerOut, { passive: true });
-      window.addEventListener("blur", onPointerOut);
-    }
-
-    function unbindPointer() {
-      window.removeEventListener("pointermove", onPointerMove);
-      window.removeEventListener("pointerout", onPointerOut);
-      window.removeEventListener("blur", onPointerOut);
-      targetOn = 0;
-      strength = 0;
-    }
-
-    finePointer.addEventListener("change", () => {
-      unbindPointer();
-      bindPointer();
-    });
-
-    bindPointer();
 
     resize();
     seed();
 
-    // Under reduced motion the matrix is painted once and left still — the
-    // texture belongs to the page, the breathing does not.
+    // Under reduced motion the network is drawn once and left still, rather
+    // than removed: the texture belongs to the page, the drifting does not.
     if (reduceMotion) paint(false);
     else start();
 
     onMotionChange((reduced) => {
-      if (reduced) {
-        stop();
-        unbindPointer();
-        paint(false);
-      } else {
-        bindPointer();
-        start();
-      }
+      if (reduced) { stop(); paint(false); }
+      else start();
     });
 
     return {
-      redraw() { paint(!reduceMotion); }
+      redraw() { paint(false); }
     };
   }
 
-  const pointField = initPointField();
+  const particleField = initParticles();
+
 
 
   // ═════════════════════════════════════════════════════════════════════════
@@ -439,8 +372,8 @@
 
     themeColorMeta?.setAttribute("content", theme === "light" ? "#f4f1ea" : "#08090a");
 
-    // The point matrix switches green shade with the theme.
-    pointField?.redraw();
+    // The network switches its green/cyan shades with the theme.
+    particleField?.redraw();
 
     if (themeToggle) {
       const isLight = theme === "light";
