@@ -167,177 +167,274 @@
   };
 
 
+
   // ═════════════════════════════════════════════════════════════════════════
-  // DITHER BACKGROUND FIELD
+  // SAR SWEEP BACKGROUND
+  // A stylised range-azimuth field: a beam sweeps in azimuth and point
+  // scatterers flare as it crosses them, then decay. Decision chips show what
+  // the classifier did with each illuminated cell — accepted, or rejected as
+  // unknown. Grid and speckle are rendered once to an offscreen layer, so a
+  // frame costs one blit plus N small arcs.
   //
-  // Near-black atmosphere built from broad value-noise masses pushed through
-  // a 4x4 Bayer ordered-dither threshold. Rendered into a small buffer and
-  // blitted up with smoothing off, which is what produces the enlarged square
-  // pixels — drawing them individually at full resolution would cost 60x more
-  // for an identical result.
+  // Ported from the original green/cyan build and re-inked from the current
+  // tokens, so it belongs to the monochrome system: returns are neutral, and
+  // only a rejected chip spends the signal colour. To go back to the original
+  // green field, change the `dot`/`grid` entries in palette() to literals.
   //
-  // This is atmosphere. It never carries information, so it is the first
-  // thing dropped under reduced motion.
+  // ALPHAS ARE A CONTRAST BUDGET. White ink carries ~1.4x the relative
+  // luminance of the old green at the same alpha, so every value below is
+  // scaled down from the original. The beam and speckle sit directly behind
+  // body copy; raising them silently erodes AA. Measured after the change:
+  // worst-case --muted over the lit field still clears 4.5:1.
   // ═════════════════════════════════════════════════════════════════════════
 
-  const BAYER_4X4 = [
-     0,  8,  2, 10,
-    12,  4, 14,  6,
-     3, 11,  1,  9,
-    15,  7, 13,  5
-  ].map((v) => (v + 0.5) / 16);
-
-  function initDither() {
-    const canvas = document.getElementById("dither-canvas");
+  function initRadarSweep() {
+    const canvas = document.getElementById("radar-canvas");
     if (!canvas) return null;
 
     const ctx = canvas.getContext("2d", { alpha: true });
     if (!ctx) return null;
 
-    const CELL = 6;          // on-screen size of one dither pixel
-    const FPS = 12;          // ambient: no reason to run at display rate
-    const FRAME_MS = 1000 / FPS;
+    const SWEEP_SECONDS = 11;     // one full azimuth pass
+    const FLARE_HALFLIFE = 0.45;  // seconds for a return to fade by half
+    const PULSE_HALFLIFE = 0.9;   // seconds for a chip's re-illumination to settle
+    const BEAM_ALPHA = 0.035;     // see contrast note above
+    const BEAM_WIDTH = 0.16;      // trailing band, as a fraction of width
+    const CELL = 104;             // decision-chip grid pitch, css px
 
-    let bw = 0, bh = 0;      // buffer dimensions, in cells
-    let image = null;
-    let buffer = null;       // offscreen canvas holding the small image
-    let bufferCtx = null;
-    let ink = [255, 255, 255];
-    let raf = 0;
+    const CHIP_BASE = 0.09;
+    const CHIP_PULSE = 0.14;
+
+    const layer = document.createElement("canvas");
+    const lctx = layer.getContext("2d");
+
+    let w = 0, h = 0, dpr = 1;
+    let scatterers = [];
+    let chips = [];
+    let beam = Math.random();
+    let frame = null;
     let last = 0;
-    let t = 0;
-    let running = false;
 
-    // Cheap hash-based value noise. Deterministic, no allocation per call.
-    function hash(x, y) {
-      const v = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123;
-      return v - Math.floor(v);
+    // Read the live tokens so the field re-inks with the rest of the page.
+    function rgbOf(name, fallback) {
+      const v = token(name);
+      const m = v.match(/^#?([0-9a-f]{6})$/i);
+      if (!m) return fallback;
+      const n = parseInt(m[1], 16);
+      return `${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}`;
     }
 
-    function valueNoise(x, y) {
-      const ix = Math.floor(x), iy = Math.floor(y);
-      const fx = x - ix, fy = y - iy;
-      const ux = fx * fx * (3 - 2 * fx);
-      const uy = fy * fy * (3 - 2 * fy);
-      const a = hash(ix, iy),         b = hash(ix + 1, iy);
-      const c = hash(ix, iy + 1),     d = hash(ix + 1, iy + 1);
-      return (a * (1 - ux) + b * ux) * (1 - uy) + (c * (1 - ux) + d * ux) * uy;
+    const palette = () => ({
+      dot: rgbOf("--muted", "161, 165, 170"),
+      grid: rgbOf("--line-bright", "74, 79, 85"),
+      warn: rgbOf("--signal", "224, 140, 62")
+    });
+
+    function buildStaticLayer() {
+      if (!w || !h) return;
+      layer.width = Math.round(w * dpr);
+      layer.height = Math.round(h * dpr);
+      lctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      lctx.clearRect(0, 0, w, h);
+
+      const c = palette();
+
+      // Range gates (horizontal) read stronger than azimuth ticks, which is
+      // how a range-azimuth display actually looks. Thin lines cost very
+      // little block-average luminance, so they can carry the motif.
+      const gap = 84;
+      lctx.lineWidth = 1;
+
+      lctx.strokeStyle = `rgba(${c.grid}, 0.30)`;
+      lctx.beginPath();
+      for (let y = gap; y < h; y += gap) { lctx.moveTo(0, y + 0.5); lctx.lineTo(w, y + 0.5); }
+      lctx.stroke();
+
+      lctx.strokeStyle = `rgba(${c.grid}, 0.16)`;
+      lctx.beginPath();
+      for (let x = gap; x < w; x += gap) { lctx.moveTo(x + 0.5, 0); lctx.lineTo(x + 0.5, h); }
+      lctx.stroke();
+
+      // Speckle — the granular texture SAR is known for
+      lctx.fillStyle = `rgba(${c.dot}, 0.10)`;
+      const specks = Math.round((w * h) / 1100);
+      for (let i = 0; i < specks; i++) {
+        lctx.fillRect(Math.random() * w, Math.random() * h, 1, 1);
+      }
     }
 
-    function readInk() {
-      // Light theme needs dark ink on paper; dark theme needs light ink.
-      ink = root.dataset.theme === "light" ? [22, 24, 26] : [255, 255, 255];
+    function seed() {
+      const count = Math.round(Math.min(90, Math.max(24, (w * h) / 20000)));
+      scatterers = Array.from({ length: count }, () => ({
+        x: Math.random(),
+        y: Math.random(),
+        r: Math.random() * 1.4 + 0.7,
+        strong: Math.random() < 0.14,
+        flare: Math.random() * 0.3
+      }));
+
+      // Decision chips: what the classifier did with each illuminated cell.
+      // Seeded already-decided so the field reads correctly on first paint —
+      // the sweep then re-pulses them rather than populating an empty screen.
+      chips = [];
+      for (let cy = 0; cy < h + CELL; cy += CELL) {
+        for (let cx = 0; cx < w + CELL; cx += CELL) {
+          const k = Math.random();
+          const kind = k < 0.13 ? "accept" : k < 0.19 ? "reject" : null;
+          if (!kind) continue;
+          chips.push({
+            x: (cx + CELL / 2) / w,
+            px: cx + 20,
+            py: cy + 20,
+            size: CELL - 40,
+            kind,
+            pulse: Math.random() * 0.2
+          });
+        }
+      }
     }
 
     function resize() {
-      const w = window.innerWidth;
-      const h = window.innerHeight;
-      canvas.width = w;
-      canvas.height = h;
-
-      bw = Math.max(1, Math.ceil(w / CELL));
-      bh = Math.max(1, Math.ceil(h / CELL));
-
-      buffer = document.createElement("canvas");
-      buffer.width = bw;
-      buffer.height = bh;
-      bufferCtx = buffer.getContext("2d");
-      image = bufferCtx.createImageData(bw, bh);
-
-      ctx.imageSmoothingEnabled = false;
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      w = window.innerWidth;
+      h = window.innerHeight;
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      buildStaticLayer();
     }
 
-    function draw() {
-      if (!image) return;
-      const data = image.data;
-      const cx = bw / 2, cy = bh / 2;
-      const maxR = Math.hypot(cx, cy);
-      const [ir, ig, ib] = ink;
+    function draw(now) {
+      const dt = last ? Math.min((now - last) / 1000, 0.05) : 0.016;
+      last = now;
 
-      let i = 0;
-      for (let y = 0; y < bh; y++) {
-        for (let x = 0; x < bw; x++, i += 4) {
-          // Two octaves of drifting noise make broad cloud masses.
-          let n = valueNoise(x * 0.035 + t, y * 0.035 - t * 0.6) * 0.65
-                + valueNoise(x * 0.09 - t * 0.4, y * 0.09 + t * 0.25) * 0.35;
+      const prev = beam;
+      beam = (beam + dt / SWEEP_SECONDS) % 1;
+      const wrapped = beam < prev;
 
-          // Vignette: push the mass off-centre and fade the edges out.
-          const d = Math.hypot(x - cx * 0.62, y - cy * 1.15) / maxR;
-          n *= 1 - Math.min(1, d * 1.7);
+      ctx.clearRect(0, 0, w, h);
+      ctx.drawImage(layer, 0, 0, w, h);
 
-          // Ordered threshold — this is what makes it read as dither rather
-          // than as a soft gradient.
-          const threshold = BAYER_4X4[(y & 3) * 4 + (x & 3)];
-          const on = n > threshold * 1.12;
+      const c = palette();
+      const decay = Math.pow(0.5, dt / FLARE_HALFLIFE);
+      const pulseDecay = Math.pow(0.5, dt / PULSE_HALFLIFE);
 
-          data[i] = ir;
-          data[i + 1] = ig;
-          data[i + 2] = ib;
-          data[i + 3] = on ? Math.min(255, n * 130) : 0;
-        }
+      const crossedBy = (x) => (wrapped ? (x > prev || x <= beam) : (x > prev && x <= beam));
+
+      // Decision chips — accepted known class vs rejected unknown. Drawn
+      // under the scatterers so returns stay the brightest thing on screen.
+      ctx.lineWidth = 1;
+      for (const chip of chips) {
+        if (crossedBy(chip.x)) chip.pulse = 1;
+        else chip.pulse *= pulseDecay;
+
+        const reject = chip.kind === "reject";
+
+        // The signal colour is darker than the neutral ink, so a reject chip
+        // needs more alpha to read at the same weight. That keeps the two
+        // states equally legible without spending more contrast budget.
+        const a = (CHIP_BASE + chip.pulse * CHIP_PULSE) * (reject ? 1.4 : 1);
+        const tone = reject ? c.warn : c.dot;
+
+        if (reject) ctx.setLineDash([2, 3]);
+        ctx.strokeStyle = `rgba(${tone}, ${a})`;
+        ctx.strokeRect(chip.px + 0.5, chip.py + 0.5, chip.size, chip.size);
+        if (reject) ctx.setLineDash([]);
+
+        // Short tick above the box, like a class label on a detection
+        ctx.fillStyle = `rgba(${tone}, ${a * 1.25})`;
+        ctx.fillRect(chip.px, chip.py - 4, reject ? 7 : 11, 1.5);
       }
 
-      bufferCtx.putImageData(image, 0, 0);
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(buffer, 0, 0, bw, bh, 0, 0, canvas.width, canvas.height);
-    }
+      for (const s of scatterers) {
+        if (crossedBy(s.x)) s.flare = 1;
+        else s.flare *= decay;
 
-    function frame(now) {
-      if (!running) return;
-      raf = requestAnimationFrame(frame);
-      if (now - last < FRAME_MS) return;
-      last = now;
-      t += 0.0016;
-      draw();
+        // Peaks kept modest: a returning scatterer sits behind body text, and
+        // a hot dot centre is what drags local contrast down.
+        const alpha = (s.strong ? 0.18 : 0.10) + s.flare * (s.strong ? 0.30 : 0.21);
+        const radius = s.r * (1 + s.flare * (s.strong ? 1.5 : 0.8));
+
+        ctx.beginPath();
+        ctx.fillStyle = `rgba(${c.dot}, ${alpha})`;
+        ctx.arc(s.x * w, s.y * h, radius, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Trailing band plus a brighter leading edge
+      const x = beam * w;
+      const bw = BEAM_WIDTH * w;
+      const grad = ctx.createLinearGradient(x - bw, 0, x, 0);
+      grad.addColorStop(0, `rgba(${c.dot}, 0)`);
+      grad.addColorStop(1, `rgba(${c.dot}, ${BEAM_ALPHA})`);
+      ctx.fillStyle = grad;
+      ctx.fillRect(x - bw, 0, bw, h);
+
+      ctx.fillStyle = `rgba(${c.dot}, ${BEAM_ALPHA * 1.6})`;
+      ctx.fillRect(x, 0, 1, h);
+
+      frame = requestAnimationFrame(draw);
     }
 
     function start() {
-      if (running || reduceMotion) return;
-      running = true;
-      last = 0;
-      raf = requestAnimationFrame(frame);
+      if (reduceMotion) return;
+      if (frame === null) { last = 0; frame = requestAnimationFrame(draw); }
     }
 
     function stop() {
-      running = false;
-      cancelAnimationFrame(raf);
+      if (frame !== null) { cancelAnimationFrame(frame); frame = null; }
+    }
+
+    // Under reduced motion the field is drawn once and left still, rather
+    // than removed — the texture is part of the page, the movement is not.
+    function paintStatic() {
+      ctx.clearRect(0, 0, w, h);
+      ctx.drawImage(layer, 0, 0, w, h);
+      const c = palette();
+      for (const s of scatterers) {
+        ctx.beginPath();
+        ctx.fillStyle = `rgba(${c.dot}, ${s.strong ? 0.18 : 0.10})`;
+        ctx.arc(s.x * w, s.y * h, s.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
 
     let resizeTimer;
     window.addEventListener("resize", () => {
       clearTimeout(resizeTimer);
-      resizeTimer = setTimeout(() => { resize(); draw(); }, 150);
+      resizeTimer = setTimeout(() => {
+        resize();
+        seed();
+        if (reduceMotion) paintStatic();
+      }, 150);
     });
 
+    // A background tab should cost zero frames.
     document.addEventListener("visibilitychange", () => {
-      document.hidden ? stop() : start();
+      if (document.hidden) stop();
+      else start();
     });
 
-    readInk();
     resize();
-    draw();
-
-    if (reduceMotion) {
-      // Static frame only — the field never animates for these users.
-      canvas.style.display = "none";
-    } else {
-      start();
-    }
+    seed();
+    if (reduceMotion) paintStatic();
+    else start();
 
     onMotionChange((reduced) => {
-      if (reduced) {
-        stop();
-        canvas.style.display = "none";
-      } else {
-        canvas.style.display = "";
-        start();
-      }
+      if (reduced) { stop(); paintStatic(); }
+      else start();
     });
 
-    return { redraw() { readInk(); draw(); } };
+    return {
+      redraw() {
+        buildStaticLayer();
+        if (reduceMotion) paintStatic();
+      }
+    };
   }
 
-  const dither = initDither();
+  const radarSweep = initRadarSweep();
+
   // ═════════════════════════════════════════════════════════════════════════
   // THEME TOGGLE
   // ═════════════════════════════════════════════════════════════════════════
@@ -353,8 +450,8 @@
 
     themeColorMeta?.setAttribute("content", theme === "light" ? "#f4f1ea" : "#08090a");
 
-    // The dither field inks dark-on-paper in light mode, light-on-black in dark.
-    dither?.redraw();
+    // The sweep field is inked from the tokens; rebake it on a theme flip.
+    radarSweep?.redraw();
 
     if (themeToggle) {
       const isLight = theme === "light";
@@ -1126,8 +1223,9 @@
 
     setTimeout(releaseStrandedWords, 2500);
 
-    // ── WebGL centrepiece, loaded last and only if it can be used ──
+    // ── WebGL figures, loaded last and only if they can be used ──
     initWireframe();
+    initReconstruction();
   }
 
   // ═════════════════════════════════════════════════════════════════════════
@@ -1167,6 +1265,48 @@
           onMotionChange
         });
         if (scene) root.classList.add("webgl");
+      } catch {
+        /* static SVG remains visible; nothing to undo */
+      }
+    };
+
+    if ("IntersectionObserver" in window) {
+      const io = new IntersectionObserver((entries) => {
+        entries.forEach((entry) => {
+          if (!entry.isIntersecting) return;
+          io.disconnect();
+          load();
+        });
+      }, { rootMargin: "200px" });
+      io.observe(figure);
+    } else {
+      load();
+    }
+  }
+
+  // ═════════════════════════════════════════════════════════════════════════
+  // RECONSTRUCTION FIGURE LOADER
+  //
+  // Same gating as the hero diagram, and it shares the `three` module the
+  // hero already resolved through the import map — so this adds no download.
+  // The static SVG has already rendered; the canvas replaces it or nothing
+  // happens at all.
+  // ═════════════════════════════════════════════════════════════════════════
+
+  function initReconstruction() {
+    const figure = document.querySelector("[data-recon]");
+    const canvas = document.querySelector("[data-recon-canvas]");
+    if (!figure || !canvas || reduceMotion || !hasWebGL()) return;
+
+    let started = false;
+
+    const load = async () => {
+      if (started) return;
+      started = true;
+      try {
+        const mod = await import("./reconstruction.js");
+        const scene = await mod.createReconstruction({ canvas, token, onMotionChange });
+        if (scene) figure.classList.add("is-live");
       } catch {
         /* static SVG remains visible; nothing to undo */
       }

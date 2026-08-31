@@ -97,8 +97,8 @@
 </head>
 <body>
 
-<!-- Procedural dither field — atmosphere only, never content -->
-<canvas id="dither-canvas" aria-hidden="true"></canvas>
+<!-- SAR range-azimuth sweep — atmosphere only, never content -->
+<canvas id="radar-canvas" aria-hidden="true"></canvas>
 
 <!-- Container guides: vertical rules at the exact content container edges -->
 <div class="shell-guides" aria-hidden="true">
@@ -601,18 +601,70 @@
         <span class="cap-now-tag">NOW</span>
         <span class="cap-now-title">Geospatial 3D — in active development</span>
       </p>
-      <ul class="cap-now-list">
-        <li>
-          <span class="cap-now-marker" aria-hidden="true">◆</span>
-          <strong>3D reconstruction from imagery.</strong>
-          Photogrammetric and neural reconstruction turning 2D captures into geo-referenced 3D scenes.
-        </li>
-        <li>
-          <span class="cap-now-marker" aria-hidden="true">◆</span>
-          <strong>Geospatial AI pipeline engineering.</strong>
-          The system around the models — ingest, tiling, coordinate-system handling, inference, and serving.
-        </li>
-      </ul>
+      <div class="cap-now-body">
+        <ul class="cap-now-list">
+          <li>
+            <span class="cap-now-marker" aria-hidden="true">◆</span>
+            <strong>3D reconstruction from imagery.</strong>
+            Photogrammetric and neural reconstruction turning 2D captures into geo-referenced 3D scenes.
+          </li>
+          <li>
+            <span class="cap-now-marker" aria-hidden="true">◆</span>
+            <strong>Geospatial AI pipeline engineering.</strong>
+            The system around the models — ingest, tiling, coordinate-system handling, inference, and serving.
+          </li>
+        </ul>
+
+        <!-- Reconstruction figure. The static SVG is the truth; the canvas is
+             an enhancement that appears only with WebGL and motion allowed. -->
+        <figure class="recon" data-recon>
+          <div class="recon-stage">
+            <canvas class="recon-canvas" data-recon-canvas aria-hidden="true"></canvas>
+
+            <svg class="recon-static" viewBox="0 0 520 380" role="img"
+                 aria-labelledby="recon-title recon-desc" data-recon-static>
+              <title id="recon-title">Photogrammetric reconstruction from multiple camera stations</title>
+              <desc id="recon-desc">Five camera positions arranged in an arc above a ground grid. Rays run from each camera down onto a building-like massing, which is drawn as a cloud of sampled surface points with its edges resolved.</desc>
+
+              <g fill="none" stroke="currentColor" stroke-width="1">
+                <g class="rc-grid">
+                  <path d="M90 300 L430 300 M110 274 L410 274 M126 252 L394 252 M139 234 L381 234 M150 219 L370 219"/>
+                  <path d="M90 300 L150 219 M175 300 L198 219 M260 300 L260 219 M345 300 L322 219 M430 300 L370 219"/>
+                </g>
+
+                <g class="rc-cam">
+                  <path d="M74 120 l22 8 l0 16 l-22 -8 Z M74 120 L186 214 M96 128 L186 214 M96 144 L186 214 M74 136 L186 214"/>
+                  <path d="M150 74 l22 6 l0 15 l-22 -6 Z M150 74 L212 206 M172 80 L212 206 M172 95 L212 206 M150 89 L212 206"/>
+                  <path d="M252 58 l22 0 l0 15 l-22 0 Z M252 58 L262 200 M274 58 L262 200 M274 73 L262 200 M252 73 L262 200"/>
+                  <path d="M352 74 l22 -6 l0 15 l-22 6 Z M352 74 L312 206 M374 68 L312 206 M374 83 L312 206 M352 89 L312 206"/>
+                  <path d="M428 120 l22 -8 l0 16 l-22 8 Z M428 120 L338 214 M450 112 L338 214 M450 128 L338 214 M428 136 L338 214"/>
+                </g>
+
+                <g class="rc-edge">
+                  <path d="M196 250 L196 186 L256 166 L256 230 Z M196 186 L236 172 L296 152 L256 166 M256 230 L296 216 L296 152 M196 250 L236 236 L296 216 M236 236 L236 172"/>
+                  <path d="M282 258 L282 216 L326 202 L326 244 Z M282 216 L312 206 L356 192 L326 202 M326 244 L356 234 L356 192 M282 258 L312 248 L356 234 M312 248 L312 206"/>
+                </g>
+              </g>
+
+              <g class="rc-pts" fill="currentColor" stroke="none">
+                <circle cx="206" cy="196" r="1.3"/><circle cx="222" cy="190" r="1.3"/><circle cx="238" cy="184" r="1.3"/>
+                <circle cx="212" cy="212" r="1.3"/><circle cx="228" cy="206" r="1.3"/><circle cx="244" cy="200" r="1.3"/>
+                <circle cx="204" cy="228" r="1.3"/><circle cx="220" cy="222" r="1.3"/><circle cx="240" cy="216" r="1.3"/>
+                <circle cx="210" cy="240" r="1.3"/><circle cx="232" cy="234" r="1.3"/><circle cx="250" cy="228" r="1.3"/>
+                <circle cx="248" cy="182" r="1.3"/><circle cx="262" cy="176" r="1.3"/><circle cx="276" cy="168" r="1.3"/>
+                <circle cx="268" cy="200" r="1.3"/><circle cx="284" cy="194" r="1.3"/><circle cx="272" cy="216" r="1.3"/>
+                <circle cx="292" cy="224" r="1.3"/><circle cx="306" cy="218" r="1.3"/><circle cx="320" cy="212" r="1.3"/>
+                <circle cx="296" cy="240" r="1.3"/><circle cx="312" cy="234" r="1.3"/><circle cx="330" cy="228" r="1.3"/>
+                <circle cx="300" cy="252" r="1.3"/><circle cx="318" cy="246" r="1.3"/><circle cx="338" cy="238" r="1.3"/>
+                <circle cx="288" cy="208" r="1.3"/><circle cx="334" cy="216" r="1.3"/><circle cx="346" cy="224" r="1.3"/>
+              </g>
+            </svg>
+          </div>
+          <figcaption class="recon-caption">
+            Multi-view capture → sparse point cloud → resolved structure, over one geo-referenced tile.
+          </figcaption>
+        </figure>
+      </div>
     </div>
 
     <div class="tech-stack-grid reveal">

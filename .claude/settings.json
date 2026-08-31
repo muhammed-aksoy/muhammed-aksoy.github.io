@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(nvidia-smi)",
+      "Bash(nvidia-smi -L *)",
+      "Bash(nvidia-smi -i *)",
+      "mcp__claude-in-chrome__navigate"
+    ]
+  }
+}
