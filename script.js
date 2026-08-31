@@ -203,11 +203,33 @@
     const GREEN_DARK = "0, 255, 136";
     const GREEN_LIGHT = "0, 102, 68";
 
+    // Pointer response. The field lifts under the cursor and settles behind
+    // it. Bounded deliberately: this brightens the exact area the reader is
+    // looking at, which is also where their text is, so REACH and LIFT are
+    // part of the contrast budget rather than taste. Measured with the
+    // cursor parked over body copy.
+    const REACH = 150;       // css px of influence
+    const REACH_SQ = REACH * REACH;
+    const LIFT = 0.05;       // peak alpha added at the cursor
+    const GROW = 0.5;        // extra radius, css px, at the cursor
+    // Brightness is the constrained resource here — it is capped by the
+    // contrast budget. Displacement is not: moving a point changes where it
+    // is drawn, not how much light it adds, so the parallax does the visible
+    // work and the glow only seasons it.
+    const PUSH = 9;          // peak displacement away from the cursor, css px
+    const EASE = 0.12;       // how quickly the field catches up to the cursor
+
     let w = 0, h = 0, dpr = 1;
     let points = [];
     let frame = null;
     let last = 0;
     let t = 0;
+
+    // Target is where the pointer is; px/py chase it so the response glides
+    // instead of snapping. `strength` fades the whole effect in and out, so
+    // leaving the window settles rather than cuts.
+    let targetX = -9999, targetY = -9999, targetOn = 0;
+    let px = -9999, py = -9999, strength = 0;
 
     const tone = () =>
       document.documentElement.dataset.theme === "light" ? GREEN_LIGHT : GREEN_DARK;
@@ -252,14 +274,40 @@
 
     function paint(animated) {
       const c = tone();
+      const lit = strength > 0.004;
       ctx.clearRect(0, 0, w, h);
+
       for (const p of points) {
         // Breathe between a floor and a ceiling; never fully on or off.
         const wave = animated ? (Math.sin(t * p.rate + p.phase) + 1) / 2 : 0.5;
-        const alpha = p.strong ? 0.12 + wave * 0.18 : 0.075 + wave * 0.105;
+        let alpha = p.strong ? 0.12 + wave * 0.18 : 0.075 + wave * 0.105;
+        let radius = p.r;
+        let x = p.x, y = p.y;
+
+        if (lit) {
+          // Squared distance only — no sqrt unless the point is in range.
+          const dx = p.x - px;
+          const dy = p.y - py;
+          const d2 = dx * dx + dy * dy;
+          if (d2 < REACH_SQ) {
+            // Smooth falloff, so there is no visible edge to the influence.
+            const f = 1 - d2 / REACH_SQ;
+            const ease = f * f;
+            alpha += LIFT * ease * strength;
+            radius += GROW * ease * strength;
+
+            // Ease the field open around the cursor. The +0.0001 keeps a
+            // point sitting exactly under the cursor from dividing by zero.
+            const d = Math.sqrt(d2) + 0.0001;
+            const shove = PUSH * ease * strength;
+            x += (dx / d) * shove;
+            y += (dy / d) * shove;
+          }
+        }
+
         ctx.beginPath();
         ctx.fillStyle = `rgba(${c}, ${alpha})`;
-        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+        ctx.arc(x, y, radius, 0, Math.PI * 2);
         ctx.fill();
       }
     }
@@ -270,6 +318,15 @@
       const dt = last ? Math.min((now - last) / 1000, 0.1) : 0.016;
       last = now;
       t += dt;
+
+      // Chase the cursor rather than tracking it exactly.
+      if (targetOn) {
+        if (px < -9000) { px = targetX; py = targetY; }
+        px += (targetX - px) * EASE;
+        py += (targetY - py) * EASE;
+      }
+      strength += (targetOn - strength) * EASE;
+
       paint(true);
     }
 
@@ -296,7 +353,49 @@
     // A background tab should cost zero frames.
     document.addEventListener("visibilitychange", () => {
       document.hidden ? stop() : start();
+      if (document.hidden) { targetOn = 0; strength = 0; }
     });
+
+    // ── Pointer response ──
+    // Only for devices with a real hovering pointer. On touch, a "cursor"
+    // would sit wherever the last tap landed and never leave, which is a
+    // stuck highlight rather than an interaction. Reduced motion opts out
+    // entirely: the field is a still texture there.
+    const finePointer = window.matchMedia("(hover: hover) and (pointer: fine)");
+
+    function onPointerMove(e) {
+      if (reduceMotion) return;
+      targetX = e.clientX;
+      targetY = e.clientY;
+      targetOn = 1;
+    }
+
+    function onPointerOut(e) {
+      // relatedTarget is null when the pointer actually leaves the window.
+      if (e.relatedTarget === null || e.type !== "pointerout") targetOn = 0;
+    }
+
+    function bindPointer() {
+      if (!finePointer.matches || reduceMotion) return;
+      window.addEventListener("pointermove", onPointerMove, { passive: true });
+      window.addEventListener("pointerout", onPointerOut, { passive: true });
+      window.addEventListener("blur", onPointerOut);
+    }
+
+    function unbindPointer() {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerout", onPointerOut);
+      window.removeEventListener("blur", onPointerOut);
+      targetOn = 0;
+      strength = 0;
+    }
+
+    finePointer.addEventListener("change", () => {
+      unbindPointer();
+      bindPointer();
+    });
+
+    bindPointer();
 
     resize();
     seed();
@@ -307,8 +406,14 @@
     else start();
 
     onMotionChange((reduced) => {
-      if (reduced) { stop(); paint(false); }
-      else start();
+      if (reduced) {
+        stop();
+        unbindPointer();
+        paint(false);
+      } else {
+        bindPointer();
+        start();
+      }
     });
 
     return {

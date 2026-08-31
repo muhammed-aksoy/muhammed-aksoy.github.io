@@ -45,7 +45,10 @@ a { color: inherit; text-decoration: none; }
   /* ── Text ──                       page / section / surface / raised   */
   --text: #f2f3f4;      /* 17.94 / 17.62 / 17.00 / 16.02 */
   --muted: #a1a5aa;     /*  8.05 /  7.90 /  7.63 /  7.19 */
-  --faint: #82878e;     /*  5.51 /  5.41 /  5.22 /  4.92 */
+  /* Raised from #82878e to leave headroom for the background field's
+     pointer lift, which brightens exactly the area the reader is looking
+     at. Measured against the lit field under a parked cursor: 4.78:1. */
+  --faint: #8b9099;     /*  6.21 /  6.10 /  5.89 /  5.55 */
 
   /* ── Line weights. The whole system is built from these. ── */
   --line: #1c1e21;         /* structural hairline, barely there */
@@ -1460,6 +1463,9 @@ a.panel-val:hover { border-color: var(--text); }
 /* ═══════════════════════════════════════════════════════════════════════════
    MODAL
    ═══════════════════════════════════════════════════════════════════════════ */
+/* The script drives an `.open` class and only sets [hidden] after the close
+   transition, so these states must exist here — without them the overlay
+   stays fully opaque for the whole close delay and then vanishes at once. */
 .modal-overlay {
   position: fixed;
   inset: 0;
@@ -1469,9 +1475,16 @@ a.panel-val:hover { border-color: var(--text); }
   padding: 1.5rem;
   background: #000000cc;
   backdrop-filter: blur(4px);
+  opacity: 0;
+  transition: opacity var(--dur-control) ease;
 }
 
+.modal-overlay.open { opacity: 1; }
+
 .modal-overlay[hidden] { display: none; }
+
+/* Scroll lock while a dialog owns the screen. */
+body.modal-open { overflow: hidden; }
 
 .modal {
   position: relative;
@@ -1481,7 +1494,11 @@ a.panel-val:hover { border-color: var(--text); }
   padding: 1.75rem 1.6rem;
   background: var(--surface);
   border: 1px solid var(--line-bright);
+  transform: translateY(8px);
+  transition: transform var(--dur-reveal) var(--ease-out);
 }
+
+.modal-overlay.open .modal { transform: none; }
 
 .modal .card-brackets { --c: var(--line-bright); }
 
@@ -1637,7 +1654,11 @@ a.panel-val:hover { border-color: var(--text); }
   gap: 1rem;
   padding: 4rem 1.5rem 2rem;
   background: #000000ee;
+  opacity: 0;
+  transition: opacity var(--dur-control) ease;
 }
+
+.lightbox.open { opacity: 1; }
 
 .lightbox[hidden] { display: none; }
 

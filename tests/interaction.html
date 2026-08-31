@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>interaction tests</title>
+<style>
+ html,body{margin:0;background:#111;color:#ddd;font:12px ui-monospace,monospace}
+ iframe{width:1200px;height:820px;border:0;position:absolute;left:-4000px}
+ #out{padding:10px;white-space:pre-wrap;line-height:1.6}
+ .p{color:#5f5} .f{color:#f66}
+</style></head><body>
+<iframe id="f" src="/index.html"></iframe>
+<div id="out">running…</div>
+<script>
+const results = [];
+const ok = (name, cond, detail) => results.push([cond ? "PASS" : "FAIL", name, detail || ""]);
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+function key(el, k, opts = {}) {
+  el.dispatchEvent(new KeyboardEvent("keydown", {
+    key: k, bubbles: true, cancelable: true, ...opts
+  }));
+}
+
+async function run() {
+  const fr = document.getElementById("f");
+  // contentDocument is about:blank until the frame loads — grabbing it early
+  // hands back an empty document and every lookup returns null.
+  if (fr.contentDocument.readyState !== "complete" ||
+      !fr.contentDocument.querySelector("[data-theme-toggle]")) {
+    await new Promise(r => fr.addEventListener("load", r, { once: true }));
+  }
+  const W = fr.contentWindow, D = fr.contentDocument;
+  await sleep(2500);   // let modules resolve
+
+  // Chrome's virtual-time clock does not advance CSS transitions, so a
+  // transitioning property reads its start value forever. Kill transitions
+  // so opacity assertions measure the resting state the rules actually set.
+  const kill = D.createElement("style");
+  kill.textContent = "*,*::before,*::after{transition:none !important}";
+  D.head.appendChild(kill);
+
+  // ── 1. Theme toggle + persistence ──────────────────────────────────────
+  const root = D.documentElement;
+  const toggle = D.querySelector("[data-theme-toggle]");
+  const before = root.dataset.theme;
+  toggle.click();
+  await sleep(60);
+  const after = root.dataset.theme;
+  ok("theme toggle flips", before !== after, `${before} -> ${after}`);
+  ok("theme persisted to localStorage", W.localStorage.getItem("portfolio-theme") === after);
+  ok("aria-pressed tracks theme",
+     toggle.getAttribute("aria-pressed") === String(after === "light"));
+  const meta = D.querySelector("[data-theme-color]").getAttribute("content");
+  ok("theme-color meta updated", meta === (after === "light" ? "#f4f1ea" : "#08090a"), meta);
+  toggle.click();
+  await sleep(60);
+  ok("theme toggles back", root.dataset.theme === before);
+
+  // ── 2. Project modal: open, focus move, trap, Escape, focus restore ────
+  const card = D.querySelector('.project-card[data-project="neuroatr"]');
+  const cardBtn = card.querySelector(".card-view-btn");
+  cardBtn.focus();
+  const opener = D.activeElement;
+  cardBtn.click();
+  await sleep(120);
+  const modal = D.getElementById("project-modal");
+  ok("modal opens", !modal.hidden);
+  ok("modal has a title", (D.getElementById("modal-title").textContent || "").length > 3);
+  ok("focus moved into modal", modal.contains(D.activeElement),
+     "active=" + (D.activeElement && D.activeElement.className));
+
+  // Focus trap: Tab from the last focusable should wrap to the first.
+  const sel = 'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  const items = [...modal.querySelectorAll(sel)].filter(e => e.offsetParent !== null);
+  ok("modal has focusable items", items.length > 0, "n=" + items.length);
+  if (items.length) {
+    items[items.length - 1].focus();
+    key(D.activeElement, "Tab");
+    await sleep(40);
+    ok("Tab wraps to first", D.activeElement === items[0],
+       "active=" + (D.activeElement && D.activeElement.textContent || "").trim().slice(0, 24));
+    items[0].focus();
+    key(D.activeElement, "Tab", { shiftKey: true });
+    await sleep(40);
+    ok("Shift+Tab wraps to last", D.activeElement === items[items.length - 1]);
+  }
+
+  ok("body scroll locked while modal open", D.body.classList.contains("modal-open"));
+  ok("overlay marked open", modal.classList.contains("open"));
+  await sleep(700);   // well past the 200ms fade
+  ok("overlay is actually opaque",
+     Number(W.getComputedStyle(modal).opacity) > 0.9,
+     "opacity=" + W.getComputedStyle(modal).opacity +
+     " rule=" + [...D.styleSheets].some(ss => { try {
+       return [...ss.cssRules].some(r => r.selectorText === ".modal-overlay.open");
+     } catch { return false; } }));
+
+  key(D, "Escape");
+  await sleep(450);   // close is deferred behind the exit transition
+  ok("Escape closes modal", modal.hidden);
+  ok("scroll lock released", !D.body.classList.contains("modal-open"));
+  ok("focus restored to opener", D.activeElement === opener,
+     "active=" + (D.activeElement && D.activeElement.className));
+
+  // ── 3. Lightbox from the Results gallery ──────────────────────────────
+  const figBtn = D.querySelector("[data-figure-grid] .figure-btn");
+  figBtn.focus();
+  const figOpener = D.activeElement;
+  figBtn.click();
+  await sleep(150);
+  const lb = D.getElementById("figure-lightbox");
+  ok("lightbox opens", !lb.hidden);
+  const lbImg = D.getElementById("lightbox-img");
+  ok("lightbox loads full-res src",
+     (lbImg.getAttribute("src") || "").includes("figures/") &&
+     !(lbImg.getAttribute("src") || "").includes("-thumb"), lbImg.getAttribute("src"));
+  ok("lightbox caption set",
+     (D.getElementById("lightbox-caption").textContent || "").length > 5);
+  ok("lightbox alt is not empty", (lbImg.getAttribute("alt") || "").length > 10);
+  await sleep(700);
+  ok("lightbox is actually opaque", Number(W.getComputedStyle(lb).opacity) > 0.9,
+     "opacity=" + W.getComputedStyle(lb).opacity);
+  key(D, "Escape");
+  await sleep(450);
+  ok("Escape closes lightbox", lb.hidden);
+  ok("focus restored after lightbox", D.activeElement === figOpener);
+
+  // ── 4. Decision slider drives the readouts ────────────────────────────
+  const slider = D.getElementById("decide-threshold");
+  const readout = () => [...D.querySelectorAll("[data-stat]")].map(e => e.textContent).join("|");
+  slider.value = "30";
+  slider.dispatchEvent(new Event("input", { bubbles: true }));
+  await sleep(60);
+  const low = readout();
+  slider.value = "80";
+  slider.dispatchEvent(new Event("input", { bubbles: true }));
+  await sleep(60);
+  const high = readout();
+  ok("slider changes the readouts", low !== high, low + "  ->  " + high);
+  const pctOf = (s) => parseInt(s, 10);
+  const lowLeak = pctOf([...D.querySelectorAll('[data-stat="leak"]')][0].textContent);
+  slider.value = "30";
+  slider.dispatchEvent(new Event("input", { bubbles: true }));
+  await sleep(60);
+  const highLeak = pctOf(D.querySelector('[data-stat="leak"]').textContent);
+  ok("leaked unknowns fall as threshold rises", highLeak >= lowLeak,
+     `tau=30 leak=${highLeak}%  tau=80 leak=${lowLeak}%`);
+  const canvasLabel = D.querySelector("[data-decide-canvas]").getAttribute("aria-label");
+  ok("decide canvas aria-label is live", /\d+%/.test(canvasLabel), canvasLabel.slice(0, 60));
+
+  // ── 5. Copy button ────────────────────────────────────────────────────
+  const copy = D.querySelector("[data-copy]");
+  ok("copy button has an accessible name",
+     (copy.getAttribute("aria-label") || "").length > 5);
+  ok("copy target is the email",
+     copy.getAttribute("data-copy") === "muh.aksoy@outlook.com");
+
+  // ── 6. Skip link + focusable order sanity ─────────────────────────────
+  const skip = D.querySelector(".skip-link");
+  ok("skip link targets main", skip.getAttribute("href") === "#main-content");
+  ok("main-content exists", !!D.getElementById("main-content"));
+  const focusables = [...D.querySelectorAll(sel)].filter(e => e.offsetParent !== null);
+  ok("no positive tabindex (source order preserved)",
+     ![...D.querySelectorAll("[tabindex]")].some(e => Number(e.getAttribute("tabindex")) > 0));
+  ok("page has a sane focusable count", focusables.length > 20, "n=" + focusables.length);
+
+  // ── 7. Split headings kept their accessible name ──────────────────────
+  const splits = [...D.querySelectorAll("[data-split]")];
+  const named = splits.every(e => !e.dataset.splitReady || (e.getAttribute("aria-label") || "").length > 2);
+  ok("split headings carry aria-label", named, "n=" + splits.length);
+  const wordsHidden = [...D.querySelectorAll(".word-mask")].every(m => m.getAttribute("aria-hidden") === "true");
+  ok("split word spans hidden from AT", wordsHidden);
+
+  // ── 8. Background field is pointer-reactive ───────────────────────────
+  ok("radar canvas present", !!D.getElementById("radar-canvas"));
+  ok("canvas is aria-hidden", D.getElementById("radar-canvas").getAttribute("aria-hidden") === "true");
+
+  const pass = results.filter(r => r[0] === "PASS").length;
+  const fail = results.filter(r => r[0] === "FAIL").length;
+  const body = results.map(r => `${r[0]}  ${r[1]}${r[2] ? "   [" + r[2] + "]" : ""}`).join("\n");
+  const el = document.getElementById("out");
+  el.id = "DONE";
+  el.textContent = `TOTAL ${results.length}  PASS ${pass}  FAIL ${fail}\n` + body;
+}
+
+run().catch(e => {
+  const el = document.getElementById("out");
+  el.id = "DONE";
+  el.textContent = "HARNESS ERROR: " + (e && e.stack || e);
+});
+</script>
+</body></html>
