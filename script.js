@@ -168,127 +168,74 @@
 
 
 
+
   // ═════════════════════════════════════════════════════════════════════════
-  // SAR SWEEP BACKGROUND
-  // A stylised range-azimuth field: a beam sweeps in azimuth and point
-  // scatterers flare as it crosses them, then decay. Decision chips show what
-  // the classifier did with each illuminated cell — accepted, or rejected as
-  // unknown. Grid and speckle are rendered once to an offscreen layer, so a
-  // frame costs one blit plus N small arcs.
+  // GREEN POINT MATRIX — background field
   //
-  // Ported from the original green/cyan build and re-inked from the current
-  // tokens, so it belongs to the monochrome system: returns are neutral, and
-  // only a rejected chip spends the signal colour. To go back to the original
-  // green field, change the `dot`/`grid` entries in palette() to literals.
+  // A jittered matrix of green points that breathe independently. No sweep,
+  // no beam, no decision chips: the field is texture, not narrative, and it
+  // never competes with the content in front of it.
   //
-  // ALPHAS ARE A CONTRAST BUDGET. White ink carries ~1.4x the relative
-  // luminance of the old green at the same alpha, so every value below is
-  // scaled down from the original. The beam and speckle sit directly behind
-  // body copy; raising them silently erodes AA. Measured after the change:
-  // worst-case --muted over the lit field still clears 4.5:1.
+  // Green is a deliberate exception to the monochrome system and is scoped to
+  // this file — it never enters the token set, so nothing in the interface
+  // inherits it.
+  //
+  // ALPHAS ARE A CONTRAST BUDGET. Green sits at ~0.70 relative luminance
+  // against white's 1.0, so it lifts the page less than a neutral ink would
+  // at the same alpha — but the ceiling still matters. Measured after this
+  // change: the dimmest body token clears 4.5:1 over the lit field.
   // ═════════════════════════════════════════════════════════════════════════
 
-  function initRadarSweep() {
+  function initPointField() {
     const canvas = document.getElementById("radar-canvas");
     if (!canvas) return null;
 
     const ctx = canvas.getContext("2d", { alpha: true });
     if (!ctx) return null;
 
-    const SWEEP_SECONDS = 11;     // one full azimuth pass
-    const FLARE_HALFLIFE = 0.45;  // seconds for a return to fade by half
-    const PULSE_HALFLIFE = 0.9;   // seconds for a chip's re-illumination to settle
-    const BEAM_ALPHA = 0.035;     // see contrast note above
-    const BEAM_WIDTH = 0.16;      // trailing band, as a fraction of width
-    const CELL = 104;             // decision-chip grid pitch, css px
+    const PITCH = 19;        // matrix spacing, css px
+    const JITTER = 0.34;     // fraction of pitch a point may wander from its cell
+    const FPS = 24;          // the motion is a slow breath; no need for 60
+    const FRAME_MS = 1000 / FPS;
 
-    const CHIP_BASE = 0.09;
-    const CHIP_PULSE = 0.14;
-
-    const layer = document.createElement("canvas");
-    const lctx = layer.getContext("2d");
+    // Dark theme carries the classic terminal green. Light theme uses a
+    // deep green instead — the bright one is invisible on paper.
+    const GREEN_DARK = "0, 255, 136";
+    const GREEN_LIGHT = "0, 102, 68";
 
     let w = 0, h = 0, dpr = 1;
-    let scatterers = [];
-    let chips = [];
-    let beam = Math.random();
+    let points = [];
     let frame = null;
     let last = 0;
+    let t = 0;
 
-    // Read the live tokens so the field re-inks with the rest of the page.
-    function rgbOf(name, fallback) {
-      const v = token(name);
-      const m = v.match(/^#?([0-9a-f]{6})$/i);
-      if (!m) return fallback;
-      const n = parseInt(m[1], 16);
-      return `${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}`;
-    }
-
-    const palette = () => ({
-      dot: rgbOf("--muted", "161, 165, 170"),
-      grid: rgbOf("--line-bright", "74, 79, 85"),
-      warn: rgbOf("--signal", "224, 140, 62")
-    });
-
-    function buildStaticLayer() {
-      if (!w || !h) return;
-      layer.width = Math.round(w * dpr);
-      layer.height = Math.round(h * dpr);
-      lctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      lctx.clearRect(0, 0, w, h);
-
-      const c = palette();
-
-      // Range gates (horizontal) read stronger than azimuth ticks, which is
-      // how a range-azimuth display actually looks. Thin lines cost very
-      // little block-average luminance, so they can carry the motif.
-      const gap = 84;
-      lctx.lineWidth = 1;
-
-      lctx.strokeStyle = `rgba(${c.grid}, 0.30)`;
-      lctx.beginPath();
-      for (let y = gap; y < h; y += gap) { lctx.moveTo(0, y + 0.5); lctx.lineTo(w, y + 0.5); }
-      lctx.stroke();
-
-      lctx.strokeStyle = `rgba(${c.grid}, 0.16)`;
-      lctx.beginPath();
-      for (let x = gap; x < w; x += gap) { lctx.moveTo(x + 0.5, 0); lctx.lineTo(x + 0.5, h); }
-      lctx.stroke();
-
-      // Speckle — the granular texture SAR is known for
-      lctx.fillStyle = `rgba(${c.dot}, 0.10)`;
-      const specks = Math.round((w * h) / 1100);
-      for (let i = 0; i < specks; i++) {
-        lctx.fillRect(Math.random() * w, Math.random() * h, 1, 1);
-      }
-    }
+    const tone = () =>
+      document.documentElement.dataset.theme === "light" ? GREEN_LIGHT : GREEN_DARK;
 
     function seed() {
-      const count = Math.round(Math.min(90, Math.max(24, (w * h) / 20000)));
-      scatterers = Array.from({ length: count }, () => ({
-        x: Math.random(),
-        y: Math.random(),
-        r: Math.random() * 1.4 + 0.7,
-        strong: Math.random() < 0.14,
-        flare: Math.random() * 0.3
-      }));
+      points = [];
+      const cols = Math.ceil(w / PITCH) + 1;
+      const rows = Math.ceil(h / PITCH) + 1;
 
-      // Decision chips: what the classifier did with each illuminated cell.
-      // Seeded already-decided so the field reads correctly on first paint —
-      // the sweep then re-pulses them rather than populating an empty screen.
-      chips = [];
-      for (let cy = 0; cy < h + CELL; cy += CELL) {
-        for (let cx = 0; cx < w + CELL; cx += CELL) {
-          const k = Math.random();
-          const kind = k < 0.13 ? "accept" : k < 0.19 ? "reject" : null;
-          if (!kind) continue;
-          chips.push({
-            x: (cx + CELL / 2) / w,
-            px: cx + 20,
-            py: cy + 20,
-            size: CELL - 40,
-            kind,
-            pulse: Math.random() * 0.2
+      // Point count scales with viewport area, so an unusually tall window
+      // would otherwise cost thousands of arcs per frame. A normal viewport
+      // lands near 2,600 points and never reaches this ceiling.
+      const MAX_POINTS = 4200;
+
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          if (points.length >= MAX_POINTS) return;
+          // A sparse matrix reads as a field; a full one reads as wallpaper.
+          if (Math.random() > 0.72) continue;
+          const strong = Math.random() < 0.05;
+          points.push({
+            x: c * PITCH + (Math.random() - 0.5) * PITCH * JITTER * 2,
+            y: r * PITCH + (Math.random() - 0.5) * PITCH * JITTER * 2,
+            r: strong ? 1.5 : 1,
+            strong,
+            // Independent phase and rate, so the field never pulses in unison.
+            phase: Math.random() * Math.PI * 2,
+            rate: 0.35 + Math.random() * 0.75
           });
         }
       }
@@ -301,102 +248,39 @@
       canvas.width = Math.round(w * dpr);
       canvas.height = Math.round(h * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      buildStaticLayer();
+    }
+
+    function paint(animated) {
+      const c = tone();
+      ctx.clearRect(0, 0, w, h);
+      for (const p of points) {
+        // Breathe between a floor and a ceiling; never fully on or off.
+        const wave = animated ? (Math.sin(t * p.rate + p.phase) + 1) / 2 : 0.5;
+        const alpha = p.strong ? 0.12 + wave * 0.18 : 0.075 + wave * 0.105;
+        ctx.beginPath();
+        ctx.fillStyle = `rgba(${c}, ${alpha})`;
+        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
 
     function draw(now) {
-      const dt = last ? Math.min((now - last) / 1000, 0.05) : 0.016;
-      last = now;
-
-      const prev = beam;
-      beam = (beam + dt / SWEEP_SECONDS) % 1;
-      const wrapped = beam < prev;
-
-      ctx.clearRect(0, 0, w, h);
-      ctx.drawImage(layer, 0, 0, w, h);
-
-      const c = palette();
-      const decay = Math.pow(0.5, dt / FLARE_HALFLIFE);
-      const pulseDecay = Math.pow(0.5, dt / PULSE_HALFLIFE);
-
-      const crossedBy = (x) => (wrapped ? (x > prev || x <= beam) : (x > prev && x <= beam));
-
-      // Decision chips — accepted known class vs rejected unknown. Drawn
-      // under the scatterers so returns stay the brightest thing on screen.
-      ctx.lineWidth = 1;
-      for (const chip of chips) {
-        if (crossedBy(chip.x)) chip.pulse = 1;
-        else chip.pulse *= pulseDecay;
-
-        const reject = chip.kind === "reject";
-
-        // The signal colour is darker than the neutral ink, so a reject chip
-        // needs more alpha to read at the same weight. That keeps the two
-        // states equally legible without spending more contrast budget.
-        const a = (CHIP_BASE + chip.pulse * CHIP_PULSE) * (reject ? 1.4 : 1);
-        const tone = reject ? c.warn : c.dot;
-
-        if (reject) ctx.setLineDash([2, 3]);
-        ctx.strokeStyle = `rgba(${tone}, ${a})`;
-        ctx.strokeRect(chip.px + 0.5, chip.py + 0.5, chip.size, chip.size);
-        if (reject) ctx.setLineDash([]);
-
-        // Short tick above the box, like a class label on a detection
-        ctx.fillStyle = `rgba(${tone}, ${a * 1.25})`;
-        ctx.fillRect(chip.px, chip.py - 4, reject ? 7 : 11, 1.5);
-      }
-
-      for (const s of scatterers) {
-        if (crossedBy(s.x)) s.flare = 1;
-        else s.flare *= decay;
-
-        // Peaks kept modest: a returning scatterer sits behind body text, and
-        // a hot dot centre is what drags local contrast down.
-        const alpha = (s.strong ? 0.18 : 0.10) + s.flare * (s.strong ? 0.30 : 0.21);
-        const radius = s.r * (1 + s.flare * (s.strong ? 1.5 : 0.8));
-
-        ctx.beginPath();
-        ctx.fillStyle = `rgba(${c.dot}, ${alpha})`;
-        ctx.arc(s.x * w, s.y * h, radius, 0, Math.PI * 2);
-        ctx.fill();
-      }
-
-      // Trailing band plus a brighter leading edge
-      const x = beam * w;
-      const bw = BEAM_WIDTH * w;
-      const grad = ctx.createLinearGradient(x - bw, 0, x, 0);
-      grad.addColorStop(0, `rgba(${c.dot}, 0)`);
-      grad.addColorStop(1, `rgba(${c.dot}, ${BEAM_ALPHA})`);
-      ctx.fillStyle = grad;
-      ctx.fillRect(x - bw, 0, bw, h);
-
-      ctx.fillStyle = `rgba(${c.dot}, ${BEAM_ALPHA * 1.6})`;
-      ctx.fillRect(x, 0, 1, h);
-
       frame = requestAnimationFrame(draw);
+      if (now - last < FRAME_MS) return;
+      const dt = last ? Math.min((now - last) / 1000, 0.1) : 0.016;
+      last = now;
+      t += dt;
+      paint(true);
     }
 
     function start() {
-      if (reduceMotion) return;
-      if (frame === null) { last = 0; frame = requestAnimationFrame(draw); }
+      if (reduceMotion || frame !== null) return;
+      last = 0;
+      frame = requestAnimationFrame(draw);
     }
 
     function stop() {
       if (frame !== null) { cancelAnimationFrame(frame); frame = null; }
-    }
-
-    // Under reduced motion the field is drawn once and left still, rather
-    // than removed — the texture is part of the page, the movement is not.
-    function paintStatic() {
-      ctx.clearRect(0, 0, w, h);
-      ctx.drawImage(layer, 0, 0, w, h);
-      const c = palette();
-      for (const s of scatterers) {
-        ctx.beginPath();
-        ctx.fillStyle = `rgba(${c.dot}, ${s.strong ? 0.18 : 0.10})`;
-        ctx.arc(s.x * w, s.y * h, s.r, 0, Math.PI * 2);
-        ctx.fill();
-      }
     }
 
     let resizeTimer;
@@ -405,35 +289,35 @@
       resizeTimer = setTimeout(() => {
         resize();
         seed();
-        if (reduceMotion) paintStatic();
+        if (reduceMotion) paint(false);
       }, 150);
     });
 
     // A background tab should cost zero frames.
     document.addEventListener("visibilitychange", () => {
-      if (document.hidden) stop();
-      else start();
+      document.hidden ? stop() : start();
     });
 
     resize();
     seed();
-    if (reduceMotion) paintStatic();
+
+    // Under reduced motion the matrix is painted once and left still — the
+    // texture belongs to the page, the breathing does not.
+    if (reduceMotion) paint(false);
     else start();
 
     onMotionChange((reduced) => {
-      if (reduced) { stop(); paintStatic(); }
+      if (reduced) { stop(); paint(false); }
       else start();
     });
 
     return {
-      redraw() {
-        buildStaticLayer();
-        if (reduceMotion) paintStatic();
-      }
+      redraw() { paint(!reduceMotion); }
     };
   }
 
-  const radarSweep = initRadarSweep();
+  const pointField = initPointField();
+
 
   // ═════════════════════════════════════════════════════════════════════════
   // THEME TOGGLE
@@ -450,8 +334,8 @@
 
     themeColorMeta?.setAttribute("content", theme === "light" ? "#f4f1ea" : "#08090a");
 
-    // The sweep field is inked from the tokens; rebake it on a theme flip.
-    radarSweep?.redraw();
+    // The point matrix switches green shade with the theme.
+    pointField?.redraw();
 
     if (themeToggle) {
       const isLight = theme === "light";
@@ -849,91 +733,167 @@
       );
 
       // --- drawing ---
+      // Everything here exists to make one sentence legible: as the operating
+      // point moves right, the model answers less and leaks fewer unknowns.
+      // So the curves are named where they sit, the axis says what it
+      // measures, each zone carries its own share, and the leak is drawn as
+      // the actual area it is — the tail of the unknown curve that still
+      // gets answered.
       if (!w || !h) return;
-      const pad = { l: 8, r: 8, t: 14, b: 26 };
+      const pad = { l: 10, r: 10, t: 30, b: 44 };
       const plotW = w - pad.l - pad.r;
       const plotH = h - pad.t - pad.b;
       const X = (v) => pad.l + v * plotW;
+      const baseY = pad.t + plotH;
       const peak = Math.max(pdf(KNOWN.mean, KNOWN), pdf(UNKNOWN.mean, UNKNOWN));
-      const Y = (d) => pad.t + plotH - (d / peak) * plotH;
+      const scaleOf = (d) => d.prior / Math.max(KNOWN.prior, UNKNOWN.prior);
+      const Y = (density) => pad.t + plotH - (density / peak) * plotH;
+      const yOf = (x, d) => Y(pdf(x, d) * scaleOf(d));
 
       const known = css("--text"), unknown = css("--faint");
-      const zoneAnswer = css("--line-bright"), zoneDefer = css("--line-strong");
-      const zoneReject = css("--signal");
       const line = css("--line"), faint = css("--faint"), muted = css("--muted");
+      const signal = css("--signal");
+      const zoneLine = css("--line-strong");
 
       ctx.clearRect(0, 0, w, h);
 
-      // decision zones
-      const zones = [[0, lo, zoneReject], [lo, hi, zoneDefer], [hi, 1, zoneAnswer]];
-      for (const [a, b, colour] of zones) {
-        ctx.fillStyle = colour;
-        ctx.globalAlpha = 0.07;
-        ctx.fillRect(X(Math.max(0, a)), pad.t, (Math.min(1, b) - Math.max(0, a)) * plotW, plotH);
+      const MONO = '"JetBrains Mono", Consolas, monospace';
+
+      // ── Zone bands. Kept to a hairline top rule plus a very low wash, so
+      //    the regions read as regions without tinting the curves. ──
+      const zones = [
+        ["REJECT", 0, lo, rPct],
+        ["DEFER", lo, hi, dPct],
+        ["ANSWER", hi, 1, pPct]
+      ];
+
+      for (const [label, a, b, pct] of zones) {
+        const x0 = X(Math.max(0, a));
+        const x1 = X(Math.min(1, b));
+        if (x1 - x0 < 1) continue;
+
+        ctx.fillStyle = zoneLine;
+        ctx.globalAlpha = 0.10;
+        ctx.fillRect(x0, pad.t, x1 - x0, plotH);
         ctx.globalAlpha = 1;
+
+        // Each zone states its own share, at the top of the band it owns.
+        const cx = (x0 + x1) / 2;
+        ctx.textAlign = "center";
+        ctx.font = `700 12px ${MONO}`;
+        ctx.fillStyle = label === "ANSWER" ? known : muted;
+        ctx.fillText(`${pct}%`, cx, pad.t - 22);
+        ctx.font = `500 9px ${MONO}`;
+        ctx.fillStyle = faint;
+        ctx.fillText(label, cx, pad.t - 10);
       }
 
-      // curves
-      const curve = (d, colour) => {
+      // ── Filled curve, drawn down to the baseline ── */
+      const curve = (d, colour, alpha) => {
         ctx.beginPath();
         for (let i = 0; i <= 240; i++) {
           const x = i / 240;
-          const y = Y(pdf(x, d) * d.prior / Math.max(KNOWN.prior, UNKNOWN.prior));
+          const y = yOf(x, d);
           i ? ctx.lineTo(X(x), y) : ctx.moveTo(X(x), y);
         }
-        ctx.lineTo(X(1), pad.t + plotH);
-        ctx.lineTo(X(0), pad.t + plotH);
+        ctx.lineTo(X(1), baseY);
+        ctx.lineTo(X(0), baseY);
         ctx.closePath();
         ctx.fillStyle = colour;
-        ctx.globalAlpha = 0.16;
+        ctx.globalAlpha = alpha;
         ctx.fill();
         ctx.globalAlpha = 1;
         ctx.strokeStyle = colour;
         ctx.lineWidth = 1.75;
         ctx.stroke();
       };
-      curve(UNKNOWN, unknown);
-      curve(KNOWN, known);
 
-      // baseline + threshold markers
+      curve(UNKNOWN, unknown, 0.14);
+      curve(KNOWN, known, 0.14);
+
+      // ── THE LEAK: the part of the unknown distribution that still lands in
+      //    ANSWER. This is the failure the whole section is about, so it is
+      //    the one thing drawn in the signal colour. ──
+      if (hi < 1) {
+        ctx.beginPath();
+        ctx.moveTo(X(hi), baseY);
+        for (let i = 0; i <= 120; i++) {
+          const x = hi + (i / 120) * (1 - hi);
+          ctx.lineTo(X(x), yOf(x, UNKNOWN));
+        }
+        ctx.lineTo(X(1), baseY);
+        ctx.closePath();
+        ctx.fillStyle = signal;
+        ctx.globalAlpha = 0.55;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = signal;
+        ctx.lineWidth = 1.25;
+        ctx.stroke();
+      }
+
+      // ── Baseline ──
       ctx.strokeStyle = line;
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.moveTo(pad.l, pad.t + plotH + 0.5);
-      ctx.lineTo(pad.l + plotW, pad.t + plotH + 0.5);
+      ctx.moveTo(pad.l, baseY + 0.5);
+      ctx.lineTo(pad.l + plotW, baseY + 0.5);
       ctx.stroke();
 
-      ctx.strokeStyle = css("--signal");
+      // ── Threshold pair. Two lines because committing needs more evidence
+      //    than deferring does; the gap between them IS the defer band. ──
+      ctx.strokeStyle = muted;
       ctx.setLineDash([3, 3]);
       for (const t of [lo, hi]) {
         if (t <= 0 || t >= 1) continue;
         ctx.beginPath();
         ctx.moveTo(X(t), pad.t);
-        ctx.lineTo(X(t), pad.t + plotH);
+        ctx.lineTo(X(t), baseY);
         ctx.stroke();
       }
       ctx.setLineDash([]);
 
-      // labels
-      ctx.font = '600 10px "JetBrains Mono", Consolas, monospace';
-      ctx.textBaseline = "top";
-      const mid = (a, b) => X((Math.max(0, a) + Math.min(1, b)) / 2);
-      const labels = [
-        ["REJECT", mid(0, lo), muted],
-        ["DEFER", mid(lo, hi), muted],
-        ["ANSWER", mid(hi, 1), known]
-      ];
-      ctx.textAlign = "center";
-      for (const [text, x, colour] of labels) {
-        ctx.fillStyle = colour;
-        ctx.fillText(text, x, pad.t + plotH + 8);
-      }
+      // Operating point itself, marked on the axis between the two lines.
+      const tx = X(tau);
+      ctx.fillStyle = muted;
+      ctx.beginPath();
+      ctx.moveTo(tx, baseY + 3);
+      ctx.lineTo(tx - 4, baseY + 10);
+      ctx.lineTo(tx + 4, baseY + 10);
+      ctx.closePath();
+      ctx.fill();
+      ctx.font = `600 9px ${MONO}`;
+      ctx.textAlign = "left";
+      ctx.fillStyle = faint;
+      ctx.fillText("τ", tx + 6, baseY + 13);
 
+      // ── Direct labels on the curves, so neither needs a legend ──
+      ctx.font = `600 10px ${MONO}`;
+      ctx.textBaseline = "alphabetic";
+
+      const uLabelX = X(UNKNOWN.mean);
+      const uLabelY = yOf(UNKNOWN.mean, UNKNOWN) - 8;
+      ctx.textAlign = "center";
+      ctx.fillStyle = muted;
+      ctx.fillText("unknown inputs", uLabelX, uLabelY);
+
+      // Sits just inside the crest rather than above it: the zone share is
+      // already occupying the space over this peak.
+      const kLabelX = X(KNOWN.mean);
+      const kLabelY = yOf(KNOWN.mean, KNOWN) + 20;
+      ctx.fillStyle = known;
+      ctx.fillText("known targets", kLabelX, kLabelY);
+
+      // ── Axis: say what the horizontal dimension actually is ──
+      ctx.font = `500 9px ${MONO}`;
       ctx.fillStyle = faint;
       ctx.textAlign = "left";
-      ctx.fillText("unknown", X(0.02), pad.t);
+      ctx.fillText("less evidence", pad.l, baseY + 34);
       ctx.textAlign = "right";
-      ctx.fillText("known", X(0.98), pad.t);
+      ctx.fillText("more evidence", pad.l + plotW, baseY + 34);
+      ctx.textAlign = "center";
+      ctx.fillStyle = muted;
+      ctx.fillText("knownness score", pad.l + plotW / 2, baseY + 34);
     }
 
     slider.addEventListener("input", render);

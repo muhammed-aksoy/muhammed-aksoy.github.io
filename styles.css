@@ -158,7 +158,7 @@ body {
 .skip-link:focus { top: 0.75rem; }
 
 /* ═══════════════════════════════════════════════════════════════════════════
-   BACKGROUND FIELD — SAR range-azimuth sweep. Atmosphere only, never content.
+   BACKGROUND FIELD — green point matrix. Atmosphere only, never content.
    The canvas opacity is a hard ceiling on how much this can lift the page
    behind body copy; it is part of the contrast budget, not a taste knob.
    ═══════════════════════════════════════════════════════════════════════════ */
@@ -899,7 +899,7 @@ body > * { position: relative; z-index: 1; }
 
 .decide-canvas {
   width: 100%;
-  height: 260px;
+  height: 310px;
 }
 
 .decide-controls { margin-top: 1.1rem; }
@@ -1764,7 +1764,7 @@ a.panel-val:hover { border-color: var(--text); }
   .modal { padding: 1.4rem 1.2rem; max-height: 92vh; }
   .modal-figures { grid-template-columns: 1fr; }
   .decide { padding: 1rem 0.9rem; }
-  .decide-canvas { height: 200px; }
+  .decide-canvas { height: 250px; }
   .languages-row { flex-direction: column; gap: 0.6rem; }
   .footer-inner { justify-content: center; text-align: center; }
 }
