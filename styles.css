@@ -1,6 +1,6 @@
 /* ==========================================================================
    Portfolio — styles.css
-   "Pro AI/CV Engineer" aesthetic — terminal, particles, code-first design
+   "Pro AI/CV Engineer" aesthetic — terminal, SAR sweep, code-first design
    ========================================================================== */
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -226,20 +226,23 @@ button, summary, a {
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
-   PARTICLE CANVAS
+   SAR SWEEP CANVAS
    ═══════════════════════════════════════════════════════════════════════════ */
-#particle-canvas {
+#radar-canvas {
   position: fixed;
   inset: 0;
   z-index: 0;
   pointer-events: none;
-  opacity: 0.7;
+  opacity: 0.6;
   width: 100%;
   height: 100%;
 }
 
-[data-theme="light"] #particle-canvas {
-  opacity: 0.45;
+/* Light theme tolerates far more: the graphics darken a light background,
+   and dark body text stays clear of it much longer than light text clears a
+   darkened one. 0.42 was far too timid to read. */
+[data-theme="light"] #radar-canvas {
+  opacity: 0.85;
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -674,7 +677,7 @@ button, summary, a {
   width: var(--page);
   margin: 0 auto;
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   gap: 1rem;
 }
 
@@ -1046,6 +1049,48 @@ button, summary, a {
   line-height: 1.6;
 }
 
+/* ── Figures inside a project modal ── */
+.modal-figures {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 0.75rem;
+  margin-bottom: 1.5rem;
+}
+
+.modal-figure {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.5rem;
+  background: var(--surface-raised);
+  border: 1px solid var(--line);
+  border-radius: 0.45rem;
+  cursor: zoom-in;
+  text-align: left;
+  color: inherit;
+  transition: border-color var(--dur-fast);
+}
+
+[data-theme="light"] .modal-figure { background: var(--section-bg); }
+
+.modal-figure:hover { border-color: var(--accent); }
+
+.modal-figure img {
+  width: 100%;
+  height: auto;
+  border-radius: 0.25rem;
+  /* Figures are line drawings and grayscale photography on a dark panel —
+     a white mat keeps them legible instead of floating on near-black. */
+  background: #fff;
+}
+
+.modal-figure-caption {
+  font-size: 0.72rem;
+  line-height: 1.45;
+  color: var(--muted);
+  text-wrap: pretty;
+}
+
 .modal-footer {
   display: flex;
   justify-content: space-between;
@@ -1101,6 +1146,240 @@ button, summary, a {
   font-size: 0.8rem;
   color: var(--faint);
 }
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   RESULTS — figure grid + lightbox
+   ═══════════════════════════════════════════════════════════════════════════ */
+.figure-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 1rem;
+}
+
+.figure-btn {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  width: 100%;
+  padding: 0.6rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  cursor: zoom-in;
+  text-align: left;
+  color: inherit;
+  transition: border-color var(--dur-mid), transform var(--dur-mid), box-shadow var(--dur-mid);
+}
+
+.figure-btn img {
+  width: 100%;
+  height: auto;
+  border-radius: 0.3rem;
+  background: var(--section-bg);
+}
+
+.figure-caption {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--faint);
+  padding: 0 0.2rem 0.2rem;
+}
+
+@media (hover: hover) {
+  .figure-btn:hover {
+    border-color: var(--accent);
+    transform: translateY(-2px);
+    box-shadow: 0 8px 30px #00ff8811;
+  }
+  [data-theme="light"] .figure-btn:hover { box-shadow: 0 8px 30px #00664411; }
+}
+
+.lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 210;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1rem;
+  padding: 3.5rem 1.5rem 2rem;
+  background: color-mix(in srgb, var(--page-bg) 88%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  opacity: 0;
+  transition: opacity 0.24s;
+}
+
+.lightbox.open { opacity: 1; }
+
+.lightbox img {
+  max-width: min(100%, 1200px);
+  max-height: 76vh;
+  width: auto;
+  object-fit: contain;
+  border: 1px solid var(--line);
+  border-radius: 0.4rem;
+  background: var(--surface);
+}
+
+.lightbox-caption {
+  font-size: 0.85rem;
+  color: var(--muted);
+  max-width: 68ch;
+  text-align: center;
+  text-wrap: pretty;
+}
+
+.lightbox-close {
+  position: absolute;
+  top: 1rem;
+  right: 1rem;
+  min-height: 2.75rem;
+  padding: 0.5rem 1rem;
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: 0.35rem;
+  cursor: pointer;
+  transition: border-color var(--dur-fast), color var(--dur-fast);
+}
+
+.lightbox-close:hover { border-color: var(--accent); color: var(--accent); }
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   DECISION SCHEMATIC
+   ═══════════════════════════════════════════════════════════════════════════ */
+.decide {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 0.6rem;
+  padding: 1.5rem 1.6rem 1.3rem;
+}
+
+.decide-canvas {
+  display: block;
+  width: 100%;
+  height: 260px;
+  border-radius: 0.4rem;
+}
+
+.decide-controls { margin-top: 1.1rem; }
+
+.decide-label {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--muted);
+  margin-bottom: 0.6rem;
+}
+
+.decide-slider {
+  width: 100%;
+  margin: 0;
+  background: transparent;
+  -webkit-appearance: none;
+  appearance: none;
+  cursor: grab;
+}
+
+.decide-slider:active { cursor: grabbing; }
+
+/* Green (answer more) on the left, amber (reject more) on the right — the
+   track must read in the same direction the slider actually behaves. */
+.decide-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, var(--accent), var(--cyan) 55%, var(--amber));
+}
+
+.decide-slider::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, var(--accent), var(--cyan) 55%, var(--amber));
+}
+
+/* 1.5rem thumb keeps a comfortable drag target without a huge track */
+.decide-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 1.5rem;
+  height: 1.5rem;
+  margin-top: -0.65rem;
+  border-radius: 50%;
+  background: var(--text);
+  border: 3px solid var(--page-bg);
+  box-shadow: 0 0 0 1px var(--line-strong);
+}
+
+.decide-slider::-moz-range-thumb {
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 50%;
+  background: var(--text);
+  border: 3px solid var(--page-bg);
+  box-shadow: 0 0 0 1px var(--line-strong);
+}
+
+.decide-slider:focus-visible { outline: 2px solid var(--accent); outline-offset: 6px; }
+
+.decide-hint {
+  font-size: 0.76rem;
+  color: var(--faint);
+  margin-top: 0.5rem;
+  text-wrap: pretty;
+}
+
+.decide-stats {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 0.75rem;
+  margin-top: 1.4rem;
+}
+
+.decide-stat {
+  border-top: 2px solid var(--line-strong);
+  padding-top: 0.6rem;
+}
+
+.decide-stat--predict { border-top-color: var(--accent); }
+.decide-stat--defer   { border-top-color: var(--cyan); }
+.decide-stat--reject  { border-top-color: var(--amber); }
+.decide-stat--leak    { border-top-color: var(--line-strong); }
+
+.decide-stat-value {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 1.4rem;
+  font-weight: 700;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+
+.decide-stat--predict .decide-stat-value { color: var(--accent); }
+.decide-stat--defer   .decide-stat-value { color: var(--cyan); }
+.decide-stat--reject  .decide-stat-value { color: var(--amber); }
+
+.decide-stat-label {
+  display: block;
+  font-size: 0.72rem;
+  color: var(--muted);
+  margin-top: 0.2rem;
+  line-height: 1.35;
+}
+
+.decide-note {
+  font-size: 0.76rem;
+  color: var(--faint);
+  margin-top: 1.3rem;
+  padding-top: 0.9rem;
+  border-top: 1px solid var(--line);
+  text-wrap: pretty;
+}
+
+.decide-note strong { color: var(--muted); }
 
 /* ═══════════════════════════════════════════════════════════════════════════
    TECH STACK
@@ -1505,8 +1784,8 @@ button, summary, a {
 
   .work-grid { grid-template-columns: repeat(2, 1fr); }
 
-  .stats-inner { grid-template-columns: repeat(3, 1fr); gap: 1.75rem 1rem; }
-  .stat-item:nth-child(3)::after { display: none; }
+  .stats-inner { grid-template-columns: repeat(2, 1fr); gap: 1.75rem 1rem; }
+  .stat-item:nth-child(2)::after { display: none; }
 
   .contact-inner { grid-template-columns: 1fr; }
   .contact-terminal { display: none; }
@@ -1537,6 +1816,11 @@ button, summary, a {
   .contact-section { padding: 4rem 0 3rem; }
   .modal-overlay { padding: 0.75rem; }
   .modal { padding: 1.5rem 1.35rem; max-height: 92vh; }
+
+  .decide { padding: 1rem 0.9rem; }
+  .decide-canvas { height: 210px; }
+  .decide-stats { grid-template-columns: repeat(2, 1fr); gap: 1rem 0.75rem; }
+  .lightbox { padding: 3.5rem 0.75rem 1rem; }
 
   .contact-links { flex-direction: column; gap: 0.3rem; }
   .languages-row { flex-direction: column; gap: 0.6rem; }
@@ -1592,13 +1876,14 @@ button, summary, a {
   /* No lift-on-hover, no pulsing dot, no blinking cursor */
   .btn:hover,
   .project-card:hover,
+  .figure-btn:hover,
   .tech-badge:hover { transform: none; }
 
   .status-dot { animation: none; }
   .terminal-cursor { animation: none; }
   .project-card::before { transition: none; }
 
-  #particle-canvas { display: none; }
+  #radar-canvas { display: none; }
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -1620,7 +1905,7 @@ button, summary, a {
 
   body { background: #fff; color: #000; font-size: 11pt; }
 
-  #particle-canvas,
+  #radar-canvas,
   .site-header,
   .skip-link,
   .terminal,
@@ -1630,6 +1915,8 @@ button, summary, a {
   .card-view-btn,
   .copy-btn,
   .terminal-toggle,
+  .decide-controls,
+  .lightbox,
   .footer-inner a { display: none !important; }
 
   .hero { min-height: auto; padding: 0 0 1.5rem; }

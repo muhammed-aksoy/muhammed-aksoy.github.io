@@ -85,8 +85,8 @@
 </head>
 <body>
 
-<!-- Particle canvas background -->
-<canvas id="particle-canvas" aria-hidden="true"></canvas>
+<!-- SAR sweep background -->
+<canvas id="radar-canvas" aria-hidden="true"></canvas>
 
 <a class="skip-link" href="#main-content">Skip to content</a>
 
@@ -140,7 +140,7 @@
         <li class="hero-tag">AI Agents</li>
         <li class="hero-tag">Computer Vision</li>
       </ul>
-      <p class="hero-tagline">I build AI systems that know when to predict, defer, or reject — from radar target recognition to astronomical transient triage.</p>
+      <p class="hero-tagline">I build AI systems that know when to predict, defer, or reject — from open-world radar target recognition to cross-spectral image registration.</p>
       <div class="hero-actions">
         <a href="#contact" class="btn btn-primary">
           <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>
@@ -195,10 +195,6 @@
       <div class="stat-number" data-count="6">6</div>
       <div class="stat-label">Benchmark Suites</div>
     </div>
-    <div class="stat-item reveal">
-      <div class="stat-number" data-count="1.5" data-suffix="M+">1.5M+</div>
-      <div class="stat-label">Objects Processed</div>
-    </div>
   </div>
 </section>
 
@@ -210,10 +206,10 @@
     <h2 class="section-heading reveal" id="work-heading">Selected Work</h2>
     <p class="section-subtitle reveal">Seven projects across reliable computer vision, signal processing, and agent infrastructure. Select any card for the problem, my role, and the verified outcome.</p>
 
-    <!-- Doctoral Research -->
+    <!-- Doctoral research programme -->
     <div class="work-category reveal">
       <h3 class="work-category-label" id="cat-research">Doctoral Research</h3>
-      <div class="work-grid work-grid--four" role="list" aria-labelledby="cat-research">
+      <div class="work-grid" role="list" aria-labelledby="cat-research">
 
         <article class="project-card" data-project="neuroatr" role="listitem">
           <div class="card-header">
@@ -257,6 +253,14 @@
           </div>
         </article>
 
+      </div>
+    </div>
+
+    <!-- Published and applied work -->
+    <div class="work-category reveal">
+      <h3 class="work-category-label" id="cat-applied">Published &amp; Applied Work</h3>
+      <div class="work-grid work-grid--four" role="list" aria-labelledby="cat-applied">
+
         <article class="project-card" data-project="registration" role="listitem">
           <div class="card-header">
             <span class="card-number" aria-hidden="true">04</span>
@@ -270,14 +274,6 @@
             <button class="card-view-btn" type="button">View<span class="visually-hidden"> details for Cross-Spectral Image Registration</span> <span aria-hidden="true">→</span></button>
           </div>
         </article>
-
-      </div>
-    </div>
-
-    <!-- Applied & Open-Source Work -->
-    <div class="work-category reveal">
-      <h3 class="work-category-label" id="cat-applied">Applied &amp; Open-Source</h3>
-      <div class="work-grid" role="list" aria-labelledby="cat-applied">
 
         <article class="project-card" data-project="openmanus" role="listitem">
           <div class="card-header">
@@ -293,23 +289,9 @@
           </div>
         </article>
 
-        <article class="project-card" data-project="astronomy" role="listitem">
-          <div class="card-header">
-            <span class="card-number" aria-hidden="true">06</span>
-            <span class="card-status">Research project</span>
-          </div>
-          <h4 class="card-title">Astronomical Transient Triage</h4>
-          <p class="card-desc">Risk-controlled rare-transient triage pipeline for LSST-like surveys over 1.5M+ objects with conformal calibration.</p>
-          <p class="card-metric"><span class="metric-arrow" aria-hidden="true">↑</span> 1.5M+ objects processed</p>
-          <div class="card-footer">
-            <span class="card-tags">Conformal · Astronomy</span>
-            <button class="card-view-btn" type="button">View<span class="visually-hidden"> details for Astronomical Transient Triage</span> <span aria-hidden="true">→</span></button>
-          </div>
-        </article>
-
         <article class="project-card" data-project="channel" role="listitem">
           <div class="card-header">
-            <span class="card-number" aria-hidden="true">07</span>
+            <span class="card-number" aria-hidden="true">06</span>
             <span class="card-status">In preparation</span>
           </div>
           <h4 class="card-title">Neural Channel Estimation</h4>
@@ -321,9 +303,104 @@
           </div>
         </article>
 
+        <article class="project-card" data-project="astronomy" role="listitem">
+          <div class="card-header">
+            <span class="card-number" aria-hidden="true">07</span>
+            <span class="card-status">Research project</span>
+          </div>
+          <h4 class="card-title">Astronomical Transient Triage</h4>
+          <p class="card-desc">Risk-controlled rare-transient triage pipeline for LSST-like surveys over 1.5M+ objects with conformal calibration.</p>
+          <p class="card-metric"><span class="metric-arrow" aria-hidden="true">↑</span> 1.5M+ objects processed</p>
+          <div class="card-footer">
+            <span class="card-tags">Conformal · Astronomy</span>
+            <button class="card-view-btn" type="button">View<span class="visually-hidden"> details for Astronomical Transient Triage</span> <span aria-hidden="true">→</span></button>
+          </div>
+        </article>
+
       </div>
     </div>
 
+  </div>
+</section>
+
+<!-- ═══════════════════════════════════════════════════════════════════════
+     RESULTS — figures from your own papers.
+     Ships hidden. Add <li> items below, then delete the `hidden` attribute
+     on the <section> and the section appears. Nothing breaks while empty.
+     ═══════════════════════════════════════════════════════════════════════ -->
+<section class="section" id="results" aria-labelledby="results-heading" hidden>
+  <div class="section-inner">
+    <h2 class="section-heading reveal" id="results-heading">Results</h2>
+    <p class="section-subtitle reveal">Figures from published and submitted work. Select any figure to enlarge it.</p>
+
+    <ul class="figure-grid reveal" data-figure-grid>
+      <!--
+        TEMPLATE — copy one block per figure.
+
+        Put files in a figures/ folder. Use a smaller image for src and the
+        full-resolution one for data-full. Write real alt text describing what
+        the figure SHOWS: it is what a screen reader announces and what image
+        search indexes. Do not just repeat the caption.
+
+        <li class="figure-item">
+          <button class="figure-btn" type="button"
+                  data-full="figures/siu2023-matching-full.png"
+                  data-caption="SwinV2 Siamese descriptor matching on VEDAI — +17.3% nn-mAP over the pix2pix baseline.">
+            <img src="figures/siu2023-matching.png"
+                 alt="A thermal and an optical aerial image side by side, with matched keypoints joined by lines across the pair"
+                 width="640" height="360" loading="lazy" decoding="async">
+            <span class="figure-caption">SIU 2023 — cross-spectral matching</span>
+          </button>
+        </li>
+      -->
+    </ul>
+  </div>
+</section>
+
+<!-- ═══════════════════════════════════════════════════════════════════════
+     DECISION SCHEMATIC — illustrative, explicitly not measured results
+     ═══════════════════════════════════════════════════════════════════════ -->
+<section class="section" id="reliability" aria-labelledby="reliability-heading">
+  <div class="section-inner">
+    <h2 class="section-heading reveal" id="reliability-heading">Predict, defer, or reject</h2>
+    <p class="section-subtitle reveal">Open-world recognition is really a decision about <em>whether to answer at all</em>. Move the operating point to see the trade-off a knownness threshold forces.</p>
+
+    <div class="decide reveal">
+      <canvas class="decide-canvas" data-decide-canvas role="img" aria-label="Loading decision schematic"></canvas>
+
+      <div class="decide-controls">
+        <label class="decide-label" for="decide-threshold">Operating point — how much evidence before the model commits</label>
+        <input class="decide-slider" id="decide-threshold" type="range"
+               min="24" max="86" value="50" step="1"
+               aria-describedby="decide-hint">
+        <p class="decide-hint" id="decide-hint">Left: answer more often, and let more unknowns through. Right: reject more, and defer more known targets to a human.</p>
+      </div>
+
+      <ul class="decide-stats">
+        <li class="decide-stat decide-stat--predict">
+          <span class="decide-stat-value" data-stat="predict">—</span>
+          <span class="decide-stat-label">Answered confidently</span>
+        </li>
+        <li class="decide-stat decide-stat--defer">
+          <span class="decide-stat-value" data-stat="defer">—</span>
+          <span class="decide-stat-label">Deferred to a human</span>
+        </li>
+        <li class="decide-stat decide-stat--reject">
+          <span class="decide-stat-value" data-stat="reject">—</span>
+          <span class="decide-stat-label">Rejected as unknown</span>
+        </li>
+        <li class="decide-stat decide-stat--leak">
+          <span class="decide-stat-value" data-stat="leak">—</span>
+          <span class="decide-stat-label">Unknowns answered anyway</span>
+        </li>
+      </ul>
+
+      <p class="decide-note">
+        <strong>Illustrative schematic of the decision rule — not measured results.</strong>
+        The score distributions here are synthetic, drawn to show how the threshold behaves.
+        Measured figures for the trained models are in the project cards above.
+      </p>
+    </div>
   </div>
 </section>
 
@@ -401,8 +478,8 @@
       reliability, with a focus on models that know when to predict, defer, or reject under domain shift.
       During my doctoral studies, I developed a three-paper reliability program spanning open-world SAR ATR,
       tri-source reliability fusion, and calibrated explanation gating. I am most interested in building
-      AI systems that are honest about what they do not know — from radar target recognition
-      to astronomical transient triage.
+      AI systems that are honest about what they do not know, across problems from open-world
+      radar target recognition to cross-spectral image registration.
     </p>
 
     <!-- Experience & Education -->
@@ -656,11 +733,21 @@
     </div>
     <h2 class="modal-title" id="modal-title"></h2>
     <div class="modal-details-grid" id="modal-details"></div>
+    <div class="modal-figures" id="modal-figures" hidden></div>
     <div class="modal-footer">
       <div class="modal-tags" id="modal-tags"></div>
       <div class="modal-links" id="modal-links"></div>
     </div>
   </div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════════════════════
+     FIGURE LIGHTBOX
+     ═══════════════════════════════════════════════════════════════════════ -->
+<div class="lightbox" id="figure-lightbox" role="dialog" aria-modal="true" aria-label="Enlarged figure" hidden>
+  <button class="lightbox-close" type="button" id="lightbox-close">Close <span aria-hidden="true">✕</span></button>
+  <img id="lightbox-img" src="" alt="">
+  <p class="lightbox-caption" id="lightbox-caption"></p>
 </div>
 
 <script src="script.js" defer></script>

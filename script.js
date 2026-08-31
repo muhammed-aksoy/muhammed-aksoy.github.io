@@ -1,6 +1,6 @@
 /* ==========================================================================
    Portfolio — script.js
-   Terminal animation, particle network, count-up stats, modal, theme
+   Terminal animation, SAR sweep background, count-up stats, modal, theme
    All motion respects prefers-reduced-motion and pauses when off-screen.
    ========================================================================== */
 
@@ -109,6 +109,39 @@
         { label: "MY ROLE", text: "Led both registration approaches as first author: the cGAN-based image translation pipeline (SIU 2022) and the Swin Transformer Siamese encoder (SIU 2023). Built the evaluation benchmarks." },
         { label: "PROCESS", text: "Approach 1: pix2pix conditional GAN translation to close the appearance gap, then standard keypoint matching. Approach 2: SwinV2 Siamese encoder with cosine descriptor alignment for direct cross-modal correspondence." },
         { label: "VERIFIED OUTCOME", text: "The SwinV2 Siamese approach improved nn-mAP by 17.3%, matching score by 8.4%, and homography correctness by 24% on VEDAI. Both papers published at IEEE SIU with 14+ combined citations." }
+      ],
+      // Figures from the two published SIU papers. Only published work carries
+      // figures here — figures identify a manuscript far more strongly than a
+      // title, so anything still under review stays off the site.
+      figures: [
+        {
+          src: "figures/reg-swinv2-matching-thumb.jpg",
+          full: "figures/reg-swinv2-matching.jpg",
+          w: 1169, h: 654,
+          alt: "Four panels labelled a to d, each showing a thermal and an optical aerial photograph of the same farmland scene placed side by side, with detected keypoints marked as red circles and green lines joining the matches across the pair. Later panels show progressively more matches.",
+          caption: "SIU 2023 — SwinV2 Siamese descriptor matching across thermal and optical pairs."
+        },
+        {
+          src: "figures/reg-swinv2-pipeline-thumb.jpg",
+          full: "figures/reg-swinv2-pipeline.jpg",
+          w: 1772, h: 643,
+          alt: "Architecture diagram. An IR image and an optical image, each 1 by 512 by 512, feed separate vision transformer networks. Each branch splits into a detector head producing a heatmap and a descriptor head. The two descriptor branches meet at a cosine similarity block, and detector loss, descriptor loss and similarity sum into a total loss.",
+          caption: "SIU 2023 — Siamese detector/descriptor architecture with cosine-aligned descriptors."
+        },
+        {
+          src: "figures/reg-keypoint-comparison-thumb.jpg",
+          full: "figures/reg-keypoint-comparison.jpg",
+          w: 1686, h: 639,
+          alt: "Three labelled columns comparing MultiPoint, SURF and SIFT keypoint matching on thermal and optical image pairs of a wooded scene. Red circles mark keypoints and green lines join matches. MultiPoint produces visibly denser correct matches than SURF or SIFT.",
+          caption: "SIU 2022 — keypoint matching after translation, against SURF and SIFT baselines."
+        },
+        {
+          src: "figures/reg-pix2pix-pipeline-thumb.jpg",
+          full: "figures/reg-pix2pix-pipeline.jpg",
+          w: 1081, h: 586,
+          alt: "U-Net style encoder-decoder diagram. An IR image enters on the left, passes down through convolution and max-pooling stages from I by 64 to I over 16 by 1024, then back up through up-convolution stages with skip connections, producing a generated optical image on the right.",
+          caption: "SIU 2022 — pix2pix generator translating infrared into the optical domain."
+        }
       ],
       tags: ["GAN", "Swin Transformer", "Registration", "Thermal-Optical", "IEEE SIU"],
       links: [
@@ -310,113 +343,205 @@
   initTerminal();
 
   // ═════════════════════════════════════════════════════════════════════════
-  // PARTICLE NETWORK
-  // DPR-aware, density scaled to viewport, and fully stopped when hidden.
+  // SAR SWEEP BACKGROUND
+  // A stylised range-azimuth field: a beam sweeps in azimuth and point
+  // scatterers flare as it crosses them, then decay. Grid and speckle are
+  // rendered once to an offscreen layer, so a frame costs one blit plus N
+  // small arcs.
+  //
+  // BEAM_ALPHA is capped deliberately. In dark theme the beam lifts the page
+  // background, and --muted body text only clears 4.5:1 while that lift stays
+  // under ~0.031 composited. Raising it will silently break AA contrast.
   // ═════════════════════════════════════════════════════════════════════════
 
-  function initParticles() {
-    const canvas = document.getElementById("particle-canvas");
+  function initRadarSweep() {
+    const canvas = document.getElementById("radar-canvas");
     if (!canvas || reduceMotion) return null;
 
     const ctx = canvas.getContext("2d", { alpha: true });
     if (!ctx) return null;
 
-    const CONNECTION_DIST = 150;
-    const MOUSE_DIST = 200;
+    const SWEEP_SECONDS = 11;     // one full azimuth pass
+    const FLARE_HALFLIFE = 0.45;  // seconds for a return to fade by half
+    const PULSE_HALFLIFE = 0.9;   // seconds for a chip's re-illumination to settle
+    const BEAM_ALPHA = 0.05;      // see contrast note above
+    const BEAM_WIDTH = 0.16;      // trailing band, as a fraction of width
+    const CELL = 104;             // decision-chip grid pitch, css px
 
-    let particles = [];
-    let mouse = { x: -1e4, y: -1e4 };
+    // Chip outlines are the tightest contrast constraint here: an 8x8 region
+    // sitting on a box corner catches two strokes at once. These peaks were
+    // tuned against a full-viewport block audit — raising them breaks AA.
+    const CHIP_BASE = 0.13;
+    const CHIP_PULSE = 0.20;
+
+    const layer = document.createElement("canvas");
+    const lctx = layer.getContext("2d");
+
+    let w = 0, h = 0, dpr = 1;
+    let scatterers = [];
+    let chips = [];
+    let beam = Math.random();
     let frame = null;
-    let w = 0;
-    let h = 0;
+    let last = 0;
+
+    const palette = () =>
+      document.documentElement.dataset.theme !== "light"
+        ? { dot: "0, 255, 136", grid: "0, 212, 255", warn: "255, 176, 32" }
+        : { dot: "0, 102, 68",  grid: "0, 109, 153", warn: "138, 69, 0" };
+
+    function buildStaticLayer() {
+      if (!w || !h) return;
+      layer.width = Math.round(w * dpr);
+      layer.height = Math.round(h * dpr);
+      lctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      lctx.clearRect(0, 0, w, h);
+
+      const c = palette();
+
+      // Range gates (horizontal) read stronger than azimuth ticks, which is
+      // how a range-azimuth display actually looks. Thin lines cost very
+      // little block-average luminance, so they can carry the motif.
+      const gap = 84;
+      lctx.lineWidth = 1;
+
+      lctx.strokeStyle = `rgba(${c.grid}, 0.115)`;
+      lctx.beginPath();
+      for (let y = gap; y < h; y += gap) { lctx.moveTo(0, y + 0.5); lctx.lineTo(w, y + 0.5); }
+      lctx.stroke();
+
+      lctx.strokeStyle = `rgba(${c.grid}, 0.06)`;
+      lctx.beginPath();
+      for (let x = gap; x < w; x += gap) { lctx.moveTo(x + 0.5, 0); lctx.lineTo(x + 0.5, h); }
+      lctx.stroke();
+
+      // Speckle — the granular texture SAR is known for
+      lctx.fillStyle = `rgba(${c.dot}, 0.12)`;
+      const specks = Math.round((w * h) / 1100);
+      for (let i = 0; i < specks; i++) {
+        lctx.fillRect(Math.random() * w, Math.random() * h, 1, 1);
+      }
+    }
+
+    function seed() {
+      const count = Math.round(Math.min(90, Math.max(24, (w * h) / 20000)));
+      scatterers = Array.from({ length: count }, () => ({
+        x: Math.random(),
+        y: Math.random(),
+        r: Math.random() * 1.4 + 0.7,
+        strong: Math.random() < 0.14,
+        flare: Math.random() * 0.3
+      }));
+
+      // Decision chips: what the classifier did with each illuminated cell.
+      // Seeded already-decided so the field reads correctly on first paint —
+      // the sweep then re-pulses them rather than populating an empty screen.
+      chips = [];
+      for (let cy = 0; cy < h + CELL; cy += CELL) {
+        for (let cx = 0; cx < w + CELL; cx += CELL) {
+          const k = Math.random();
+          const kind = k < 0.13 ? "accept" : k < 0.19 ? "reject" : null;
+          if (!kind) continue;
+          chips.push({
+            x: (cx + CELL / 2) / w,
+            px: cx + 20,
+            py: cy + 20,
+            size: CELL - 40,
+            kind,
+            pulse: Math.random() * 0.2
+          });
+        }
+      }
+    }
 
     function resize() {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
       w = window.innerWidth;
       h = window.innerHeight;
       canvas.width = Math.round(w * dpr);
       canvas.height = Math.round(h * dpr);
-      // Draw in CSS pixels; the transform handles the device ratio.
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      buildStaticLayer();
     }
 
-    function seed() {
-      // ~1 particle per 22k css-px² keeps the O(n²) link pass cheap on phones.
-      const count = Math.round(Math.min(60, Math.max(18, (w * h) / 22000)));
-      particles = Array.from({ length: count }, () => ({
-        x: Math.random() * w,
-        y: Math.random() * h,
-        vx: (Math.random() - 0.5) * 0.4,
-        vy: (Math.random() - 0.5) * 0.4,
-        r: Math.random() * 1.5 + 0.5
-      }));
-    }
+    function draw(now) {
+      const dt = last ? Math.min((now - last) / 1000, 0.05) : 0.016;
+      last = now;
 
-    function draw() {
+      const prev = beam;
+      beam = (beam + dt / SWEEP_SECONDS) % 1;
+      const wrapped = beam < prev;
+
       ctx.clearRect(0, 0, w, h);
+      ctx.drawImage(layer, 0, 0, w, h);
 
-      const isDark = document.documentElement.dataset.theme !== "light";
-      const dotColor = isDark ? "0, 255, 136" : "0, 102, 68";
-      const lineColor = isDark ? "0, 212, 255" : "0, 109, 153";
+      const c = palette();
+      const decay = Math.pow(0.5, dt / FLARE_HALFLIFE);
+      const pulseDecay = Math.pow(0.5, dt / PULSE_HALFLIFE);
 
-      // Squared-distance comparison avoids ~n²/2 sqrt calls per frame.
-      const maxSq = CONNECTION_DIST * CONNECTION_DIST;
-      ctx.lineWidth = 0.5;
+      const crossedBy = (x) => (wrapped ? (x > prev || x <= beam) : (x > prev && x <= beam));
 
-      for (let i = 0; i < particles.length; i++) {
-        for (let j = i + 1; j < particles.length; j++) {
-          const dx = particles[i].x - particles[j].x;
-          const dy = particles[i].y - particles[j].y;
-          const distSq = dx * dx + dy * dy;
-          if (distSq >= maxSq) continue;
+      // Decision chips — accepted known class vs rejected unknown. Drawn
+      // under the scatterers so returns stay the brightest thing on screen.
+      ctx.lineWidth = 1;
+      for (const chip of chips) {
+        if (crossedBy(chip.x)) chip.pulse = 1;
+        else chip.pulse *= pulseDecay;
 
-          const alpha = (1 - Math.sqrt(distSq) / CONNECTION_DIST) * 0.25;
-          ctx.beginPath();
-          ctx.strokeStyle = `rgba(${lineColor}, ${alpha})`;
-          ctx.moveTo(particles[i].x, particles[i].y);
-          ctx.lineTo(particles[j].x, particles[j].y);
-          ctx.stroke();
-        }
+        const reject = chip.kind === "reject";
+
+        // Amber is a darker colour than the green (relative luminance 0.53 vs
+        // 0.73), so it needs ~1.4x the alpha to land at the same luminance
+        // lift. That keeps reject chips legible without spending more of the
+        // contrast budget than an accept chip does.
+        const a = (CHIP_BASE + chip.pulse * CHIP_PULSE) * (reject ? 1.4 : 1);
+        const tone = reject ? c.warn : c.dot;
+
+        if (reject) ctx.setLineDash([2, 3]);
+        ctx.strokeStyle = `rgba(${tone}, ${a})`;
+        ctx.strokeRect(chip.px + 0.5, chip.py + 0.5, chip.size, chip.size);
+        if (reject) ctx.setLineDash([]);
+
+        // Short tick above the box, like a class label on a detection
+        ctx.fillStyle = `rgba(${tone}, ${a * 1.25})`;
+        ctx.fillRect(chip.px, chip.py - 4, reject ? 7 : 11, 1.5);
       }
 
-      ctx.fillStyle = `rgba(${dotColor}, 0.6)`;
-      for (const p of particles) {
-        const mdx = mouse.x - p.x;
-        const mdy = mouse.y - p.y;
-        const mDist = Math.hypot(mdx, mdy);
-        if (mDist < MOUSE_DIST && mDist > 0) {
-          const force = (1 - mDist / MOUSE_DIST) * 0.015;
-          p.vx += mdx * force;
-          p.vy += mdy * force;
-        }
+      for (const s of scatterers) {
+        if (crossedBy(s.x)) s.flare = 1;
+        else s.flare *= decay;
 
-        p.vx *= 0.99;
-        p.vy *= 0.99;
-        p.x += p.vx;
-        p.y += p.vy;
-
-        if (p.x < 0) p.x = w;
-        else if (p.x > w) p.x = 0;
-        if (p.y < 0) p.y = h;
-        else if (p.y > h) p.y = 0;
+        // Peaks kept modest: a returning scatterer sits behind body text, and
+        // a hot dot centre is what drags local contrast down.
+        const alpha = (s.strong ? 0.26 : 0.14) + s.flare * (s.strong ? 0.42 : 0.30);
+        const radius = s.r * (1 + s.flare * (s.strong ? 1.5 : 0.8));
 
         ctx.beginPath();
-        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(${c.dot}, ${alpha})`;
+        ctx.arc(s.x * w, s.y * h, radius, 0, Math.PI * 2);
         ctx.fill();
       }
+
+      // Trailing band plus a brighter leading edge
+      const x = beam * w;
+      const bw = BEAM_WIDTH * w;
+      const grad = ctx.createLinearGradient(x - bw, 0, x, 0);
+      grad.addColorStop(0, `rgba(${c.dot}, 0)`);
+      grad.addColorStop(1, `rgba(${c.dot}, ${BEAM_ALPHA})`);
+      ctx.fillStyle = grad;
+      ctx.fillRect(x - bw, 0, bw, h);
+
+      ctx.fillStyle = `rgba(${c.dot}, ${BEAM_ALPHA * 1.6})`;
+      ctx.fillRect(x, 0, 1, h);
 
       frame = requestAnimationFrame(draw);
     }
 
     function start() {
-      if (frame === null) frame = requestAnimationFrame(draw);
+      if (frame === null) { last = 0; frame = requestAnimationFrame(draw); }
     }
 
     function stop() {
-      if (frame !== null) {
-        cancelAnimationFrame(frame);
-        frame = null;
-      }
+      if (frame !== null) { cancelAnimationFrame(frame); frame = null; }
     }
 
     let resizeTimer;
@@ -425,18 +550,11 @@
       resizeTimer = setTimeout(() => { resize(); seed(); }, 150);
     });
 
-    // Pointer events only — no attraction on touch, where there is no cursor.
-    if (window.matchMedia("(hover: hover)").matches) {
-      document.addEventListener("pointermove", (e) => {
-        mouse.x = e.clientX;
-        mouse.y = e.clientY;
-      }, { passive: true });
-
-      document.addEventListener("pointerleave", () => {
-        mouse.x = -1e4;
-        mouse.y = -1e4;
-      });
-    }
+    // Grid and speckle are baked per theme, so rebuild them on a theme flip.
+    new MutationObserver(buildStaticLayer).observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme"]
+    });
 
     // A background tab should cost zero frames.
     document.addEventListener("visibilitychange", () => {
@@ -451,12 +569,12 @@
     return { stop, canvas };
   }
 
-  const particleSystem = initParticles();
+  const radarSweep = initRadarSweep();
 
   onMotionChange((reduced) => {
-    if (reduced && particleSystem) {
-      particleSystem.stop();
-      particleSystem.canvas.remove();
+    if (reduced && radarSweep) {
+      radarSweep.stop();
+      radarSweep.canvas.remove();
     }
   });
 
@@ -505,6 +623,7 @@
   const modalTags = document.getElementById("modal-tags");
   const modalLinks = document.getElementById("modal-links");
   const modalCloseBtn = document.getElementById("modal-close");
+  const modalFigures = document.getElementById("modal-figures");
 
   const FOCUSABLE = 'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])';
   let lastFocused = null;
@@ -538,6 +657,38 @@
         return card;
       })
     );
+
+    // Figures, when the project has any. Built on open rather than up front,
+    // so the images are only fetched once someone actually looks at the card.
+    if (modalFigures) {
+      const figs = project.figures || [];
+      modalFigures.hidden = !figs.length;
+      modalFigures.replaceChildren(
+        ...figs.map((f) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "modal-figure";
+          btn.dataset.full = f.full;
+          btn.dataset.caption = f.caption;
+
+          const img = document.createElement("img");
+          img.src = f.src;
+          img.alt = f.alt;
+          if (f.w) img.width = f.w;
+          if (f.h) img.height = f.h;   // reserves space, so opening doesn't jump
+          img.loading = "lazy";
+          img.decoding = "async";
+
+          const cap = document.createElement("span");
+          cap.className = "modal-figure-caption";
+          cap.textContent = f.caption;
+
+          btn.append(img, cap);
+          btn.addEventListener("click", () => openLightbox(btn));
+          return btn;
+        })
+      );
+    }
 
     modalTags.replaceChildren(
       ...project.tags.map((t) => {
@@ -599,10 +750,11 @@
     lastFocused = null;
   }
 
-  function trapFocus(e) {
-    if (e.key !== "Tab" || !modalOverlay || modalOverlay.hidden) return;
+  // Shared by the project modal and the figure lightbox.
+  function trapFocus(e, container) {
+    if (e.key !== "Tab" || !container || container.hidden) return;
 
-    const items = [...modalOverlay.querySelectorAll(FOCUSABLE)]
+    const items = [...container.querySelectorAll(FOCUSABLE)]
       .filter((el) => !el.hidden && el.offsetParent !== null);
     if (!items.length) return;
 
@@ -639,9 +791,272 @@
 
   document.addEventListener("keydown", (e) => {
     if (!modalOverlay || modalOverlay.hidden) return;
+    if (lightboxOpen()) return;          // lightbox is on top; let it handle this
     if (e.key === "Escape") closeModal();
-    else trapFocus(e);
+    else trapFocus(e, modalOverlay);
   });
+
+  // ═════════════════════════════════════════════════════════════════════════
+  // FIGURE LIGHTBOX
+  // Only wires up if figures have actually been added — the Results section
+  // ships hidden and empty, so an unpopulated site stays clean.
+  // ═════════════════════════════════════════════════════════════════════════
+
+  // Shared by the Results gallery and by figures inside a project modal.
+  // Sits above the modal (z-index 210) so the two can be stacked.
+  const lightbox = document.getElementById("figure-lightbox");
+  const lightboxImg = document.getElementById("lightbox-img");
+  const lightboxCap = document.getElementById("lightbox-caption");
+  const lightboxClose = document.getElementById("lightbox-close");
+  let lightboxOpener = null;
+  let lightboxTimer = null;
+
+  const lightboxOpen = () => lightbox && !lightbox.hidden;
+
+  function openLightbox(btn) {
+    if (!lightbox) return;
+    const source = btn.querySelector("img");
+    lightboxOpener = btn;
+    clearTimeout(lightboxTimer);
+
+    lightboxImg.src = btn.dataset.full || source?.src || "";
+    // The thumbnail's alt already describes the image; reuse it rather than
+    // inventing a second, thinner description.
+    lightboxImg.alt = source?.alt || "";
+    lightboxCap.textContent = btn.dataset.caption || "";
+
+    lightbox.hidden = false;
+    document.body.classList.add("modal-open");
+    void lightbox.offsetWidth;
+    lightbox.classList.add("open");
+    lightboxClose.focus();
+  }
+
+  function closeLightbox() {
+    if (!lightboxOpen()) return;
+    lightbox.classList.remove("open");
+
+    // The project modal may still be open underneath, and it owns the scroll
+    // lock in that case — only release it if nothing is left open.
+    if (!modalOverlay || modalOverlay.hidden) {
+      document.body.classList.remove("modal-open");
+    }
+
+    const finish = () => { lightbox.hidden = true; lightboxImg.src = ""; };
+    if (reduceMotion) finish();
+    else lightboxTimer = setTimeout(finish, 240);
+
+    if (lightboxOpener && document.contains(lightboxOpener)) lightboxOpener.focus();
+    lightboxOpener = null;
+  }
+
+  if (lightbox) {
+    lightboxClose.addEventListener("click", closeLightbox);
+    lightbox.addEventListener("click", (e) => { if (e.target === lightbox) closeLightbox(); });
+
+    document.addEventListener("keydown", (e) => {
+      if (!lightboxOpen()) return;
+      if (e.key === "Escape") closeLightbox();
+      else trapFocus(e, lightbox);
+    });
+
+    // Results gallery, if figures have been added to it
+    const grid = document.querySelector("[data-figure-grid]");
+    const galleryButtons = grid ? [...grid.querySelectorAll(".figure-btn")] : [];
+    if (galleryButtons.length) {
+      document.getElementById("results")?.removeAttribute("hidden");
+      galleryButtons.forEach((btn) =>
+        btn.addEventListener("click", () => openLightbox(btn))
+      );
+    }
+  }
+
+  // ═════════════════════════════════════════════════════════════════════════
+  // DECISION SCHEMATIC — predict / defer / reject
+  //
+  // The two score distributions are SYNTHETIC and labelled as such in the
+  // markup. They exist to show how one threshold trades coverage against
+  // letting unknowns through; they are not anyone's measured results.
+  // ═════════════════════════════════════════════════════════════════════════
+
+  (function initDecideDiagram() {
+    const canvas = document.querySelector("[data-decide-canvas]");
+    const slider = document.getElementById("decide-threshold");
+    if (!canvas || !slider) return;
+
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    const KNOWN = { mean: 0.72, sd: 0.115, prior: 0.7 };
+    const UNKNOWN = { mean: 0.34, sd: 0.135, prior: 0.3 };
+    const BAND = 0.07;               // half-width of the defer zone
+
+    const out = {};
+    document.querySelectorAll("[data-stat]").forEach((el) => { out[el.dataset.stat] = el; });
+
+    const pdf = (x, d) =>
+      Math.exp(-((x - d.mean) ** 2) / (2 * d.sd * d.sd)) / (d.sd * Math.sqrt(2 * Math.PI));
+
+    // Abramowitz & Stegun 7.1.26 — plenty accurate for a diagram
+    function erf(x) {
+      const sign = Math.sign(x);
+      x = Math.abs(x);
+      const t = 1 / (1 + 0.3275911 * x);
+      const y = 1 - ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t
+                    - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x);
+      return sign * y;
+    }
+    const cdf = (x, d) => 0.5 * (1 + erf((x - d.mean) / (d.sd * Math.SQRT2)));
+
+    let w = 0, h = 0;
+
+    function resize() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const rect = canvas.getBoundingClientRect();
+      w = rect.width;
+      h = rect.height;
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    function css(name) {
+      return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    }
+
+    function render() {
+      const tau = Number(slider.value) / 100;
+      const lo = tau - BAND;
+      const hi = tau + BAND;
+
+      // --- numbers ---
+      const kRej = cdf(lo, KNOWN), kDef = cdf(hi, KNOWN) - cdf(lo, KNOWN);
+      const uRej = cdf(lo, UNKNOWN), uDef = cdf(hi, UNKNOWN) - cdf(lo, UNKNOWN);
+      const kPred = 1 - cdf(hi, KNOWN), uPred = 1 - cdf(hi, UNKNOWN);
+
+      const predict = KNOWN.prior * kPred + UNKNOWN.prior * uPred;
+      const defer = KNOWN.prior * kDef + UNKNOWN.prior * uDef;
+      const reject = KNOWN.prior * kRej + UNKNOWN.prior * uRej;
+
+      // Round two and derive the third, so the three always total 100 —
+      // rounding each independently visibly lands on 99.
+      const pPct = Math.round(predict * 100);
+      const dPct = Math.round(defer * 100);
+      const rPct = 100 - pPct - dPct;
+
+      const pct = (v) => v + "%";
+      out.predict.textContent = pct(pPct);
+      out.defer.textContent = pct(dPct);
+      out.reject.textContent = pct(rPct);
+      out.leak.textContent = Math.round(uPred * 100) + "%";
+
+      canvas.setAttribute(
+        "aria-label",
+        `Decision schematic. At this operating point the model answers ${pPct}% of inputs, ` +
+        `defers ${dPct}% to a human, and rejects ${rPct}% as unknown. ` +
+        `${Math.round(uPred * 100)}% of genuinely unknown inputs still receive a confident answer.`
+      );
+
+      // --- drawing ---
+      if (!w || !h) return;
+      const pad = { l: 8, r: 8, t: 14, b: 26 };
+      const plotW = w - pad.l - pad.r;
+      const plotH = h - pad.t - pad.b;
+      const X = (v) => pad.l + v * plotW;
+      const peak = Math.max(pdf(KNOWN.mean, KNOWN), pdf(UNKNOWN.mean, UNKNOWN));
+      const Y = (d) => pad.t + plotH - (d / peak) * plotH;
+
+      const accent = css("--accent"), cyan = css("--cyan"), amber = css("--amber");
+      const line = css("--line"), faint = css("--faint"), muted = css("--muted");
+
+      ctx.clearRect(0, 0, w, h);
+
+      // decision zones
+      const zones = [[0, lo, amber], [lo, hi, cyan], [hi, 1, accent]];
+      for (const [a, b, colour] of zones) {
+        ctx.fillStyle = colour;
+        ctx.globalAlpha = 0.07;
+        ctx.fillRect(X(Math.max(0, a)), pad.t, (Math.min(1, b) - Math.max(0, a)) * plotW, plotH);
+        ctx.globalAlpha = 1;
+      }
+
+      // curves
+      const curve = (d, colour) => {
+        ctx.beginPath();
+        for (let i = 0; i <= 240; i++) {
+          const x = i / 240;
+          const y = Y(pdf(x, d) * d.prior / Math.max(KNOWN.prior, UNKNOWN.prior));
+          i ? ctx.lineTo(X(x), y) : ctx.moveTo(X(x), y);
+        }
+        ctx.lineTo(X(1), pad.t + plotH);
+        ctx.lineTo(X(0), pad.t + plotH);
+        ctx.closePath();
+        ctx.fillStyle = colour;
+        ctx.globalAlpha = 0.16;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = colour;
+        ctx.lineWidth = 1.75;
+        ctx.stroke();
+      };
+      curve(UNKNOWN, amber);
+      curve(KNOWN, accent);
+
+      // baseline + threshold markers
+      ctx.strokeStyle = line;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(pad.l, pad.t + plotH + 0.5);
+      ctx.lineTo(pad.l + plotW, pad.t + plotH + 0.5);
+      ctx.stroke();
+
+      ctx.strokeStyle = muted;
+      ctx.setLineDash([3, 3]);
+      for (const t of [lo, hi]) {
+        if (t <= 0 || t >= 1) continue;
+        ctx.beginPath();
+        ctx.moveTo(X(t), pad.t);
+        ctx.lineTo(X(t), pad.t + plotH);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+
+      // labels
+      ctx.font = '600 10px "JetBrains Mono", Consolas, monospace';
+      ctx.textBaseline = "top";
+      const mid = (a, b) => X((Math.max(0, a) + Math.min(1, b)) / 2);
+      const labels = [
+        ["REJECT", mid(0, lo), amber],
+        ["DEFER", mid(lo, hi), cyan],
+        ["ANSWER", mid(hi, 1), accent]
+      ];
+      ctx.textAlign = "center";
+      for (const [text, x, colour] of labels) {
+        ctx.fillStyle = colour;
+        ctx.fillText(text, x, pad.t + plotH + 8);
+      }
+
+      ctx.fillStyle = faint;
+      ctx.textAlign = "left";
+      ctx.fillText("unknown", X(0.02), pad.t);
+      ctx.textAlign = "right";
+      ctx.fillText("known", X(0.98), pad.t);
+    }
+
+    slider.addEventListener("input", render);
+
+    let t;
+    window.addEventListener("resize", () => {
+      clearTimeout(t);
+      t = setTimeout(() => { resize(); render(); }, 150);
+    });
+
+    // Fonts land after first paint and change text metrics; redraw once ready.
+    document.fonts?.ready.then(() => { resize(); render(); });
+
+    resize();
+    render();
+  })();
 
   // ═════════════════════════════════════════════════════════════════════════
   // SCROLL REVEAL + COUNT-UP TRIGGER
