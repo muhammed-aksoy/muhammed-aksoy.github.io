@@ -1,11 +1,22 @@
 /* ==========================================================================
    Portfolio — script.js
-   Terminal animation, SAR sweep background, count-up stats, modal, theme
-   All motion respects prefers-reduced-motion and pauses when off-screen.
+
+   Art direction: technical wireframe diagnostic.
+
+   Resilience contract, in priority order:
+     1. The page is complete and readable with NO JavaScript at all.
+     2. With JS but no CDN, everything still works — GSAP, Lenis and Three.js
+        are dynamic imports behind try/catch. Losing them costs polish only.
+     3. With reduced motion, final states render immediately. Nothing is
+        merely shortened, and the WebGL canvas is replaced outright.
+
+   Every animated surface pauses when off-screen and when the tab is hidden.
    ========================================================================== */
 
 (() => {
   "use strict";
+
+  const root = document.documentElement;
 
   // ═════════════════════════════════════════════════════════════════════════
   // MOTION PREFERENCE — single source of truth, kept live
@@ -22,6 +33,10 @@
 
   const onMotionChange = (fn) => motionListeners.add(fn);
 
+  // Shared helper: read a design token off the root element.
+  function token(name) {
+    return getComputedStyle(root).getPropertyValue(name).trim();
+  }
   // ═════════════════════════════════════════════════════════════════════════
   // PROJECT DATA
   // ═════════════════════════════════════════════════════════════════════════
@@ -151,6 +166,178 @@
     }
   };
 
+
+  // ═════════════════════════════════════════════════════════════════════════
+  // DITHER BACKGROUND FIELD
+  //
+  // Near-black atmosphere built from broad value-noise masses pushed through
+  // a 4x4 Bayer ordered-dither threshold. Rendered into a small buffer and
+  // blitted up with smoothing off, which is what produces the enlarged square
+  // pixels — drawing them individually at full resolution would cost 60x more
+  // for an identical result.
+  //
+  // This is atmosphere. It never carries information, so it is the first
+  // thing dropped under reduced motion.
+  // ═════════════════════════════════════════════════════════════════════════
+
+  const BAYER_4X4 = [
+     0,  8,  2, 10,
+    12,  4, 14,  6,
+     3, 11,  1,  9,
+    15,  7, 13,  5
+  ].map((v) => (v + 0.5) / 16);
+
+  function initDither() {
+    const canvas = document.getElementById("dither-canvas");
+    if (!canvas) return null;
+
+    const ctx = canvas.getContext("2d", { alpha: true });
+    if (!ctx) return null;
+
+    const CELL = 6;          // on-screen size of one dither pixel
+    const FPS = 12;          // ambient: no reason to run at display rate
+    const FRAME_MS = 1000 / FPS;
+
+    let bw = 0, bh = 0;      // buffer dimensions, in cells
+    let image = null;
+    let buffer = null;       // offscreen canvas holding the small image
+    let bufferCtx = null;
+    let ink = [255, 255, 255];
+    let raf = 0;
+    let last = 0;
+    let t = 0;
+    let running = false;
+
+    // Cheap hash-based value noise. Deterministic, no allocation per call.
+    function hash(x, y) {
+      const v = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123;
+      return v - Math.floor(v);
+    }
+
+    function valueNoise(x, y) {
+      const ix = Math.floor(x), iy = Math.floor(y);
+      const fx = x - ix, fy = y - iy;
+      const ux = fx * fx * (3 - 2 * fx);
+      const uy = fy * fy * (3 - 2 * fy);
+      const a = hash(ix, iy),         b = hash(ix + 1, iy);
+      const c = hash(ix, iy + 1),     d = hash(ix + 1, iy + 1);
+      return (a * (1 - ux) + b * ux) * (1 - uy) + (c * (1 - ux) + d * ux) * uy;
+    }
+
+    function readInk() {
+      // Light theme needs dark ink on paper; dark theme needs light ink.
+      ink = root.dataset.theme === "light" ? [22, 24, 26] : [255, 255, 255];
+    }
+
+    function resize() {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      canvas.width = w;
+      canvas.height = h;
+
+      bw = Math.max(1, Math.ceil(w / CELL));
+      bh = Math.max(1, Math.ceil(h / CELL));
+
+      buffer = document.createElement("canvas");
+      buffer.width = bw;
+      buffer.height = bh;
+      bufferCtx = buffer.getContext("2d");
+      image = bufferCtx.createImageData(bw, bh);
+
+      ctx.imageSmoothingEnabled = false;
+    }
+
+    function draw() {
+      if (!image) return;
+      const data = image.data;
+      const cx = bw / 2, cy = bh / 2;
+      const maxR = Math.hypot(cx, cy);
+      const [ir, ig, ib] = ink;
+
+      let i = 0;
+      for (let y = 0; y < bh; y++) {
+        for (let x = 0; x < bw; x++, i += 4) {
+          // Two octaves of drifting noise make broad cloud masses.
+          let n = valueNoise(x * 0.035 + t, y * 0.035 - t * 0.6) * 0.65
+                + valueNoise(x * 0.09 - t * 0.4, y * 0.09 + t * 0.25) * 0.35;
+
+          // Vignette: push the mass off-centre and fade the edges out.
+          const d = Math.hypot(x - cx * 0.62, y - cy * 1.15) / maxR;
+          n *= 1 - Math.min(1, d * 1.7);
+
+          // Ordered threshold — this is what makes it read as dither rather
+          // than as a soft gradient.
+          const threshold = BAYER_4X4[(y & 3) * 4 + (x & 3)];
+          const on = n > threshold * 1.12;
+
+          data[i] = ir;
+          data[i + 1] = ig;
+          data[i + 2] = ib;
+          data[i + 3] = on ? Math.min(255, n * 130) : 0;
+        }
+      }
+
+      bufferCtx.putImageData(image, 0, 0);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(buffer, 0, 0, bw, bh, 0, 0, canvas.width, canvas.height);
+    }
+
+    function frame(now) {
+      if (!running) return;
+      raf = requestAnimationFrame(frame);
+      if (now - last < FRAME_MS) return;
+      last = now;
+      t += 0.0016;
+      draw();
+    }
+
+    function start() {
+      if (running || reduceMotion) return;
+      running = true;
+      last = 0;
+      raf = requestAnimationFrame(frame);
+    }
+
+    function stop() {
+      running = false;
+      cancelAnimationFrame(raf);
+    }
+
+    let resizeTimer;
+    window.addEventListener("resize", () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => { resize(); draw(); }, 150);
+    });
+
+    document.addEventListener("visibilitychange", () => {
+      document.hidden ? stop() : start();
+    });
+
+    readInk();
+    resize();
+    draw();
+
+    if (reduceMotion) {
+      // Static frame only — the field never animates for these users.
+      canvas.style.display = "none";
+    } else {
+      start();
+    }
+
+    onMotionChange((reduced) => {
+      if (reduced) {
+        stop();
+        canvas.style.display = "none";
+      } else {
+        canvas.style.display = "";
+        start();
+      }
+    });
+
+    return { redraw() { readInk(); draw(); } };
+  }
+
+  const dither = initDither();
   // ═════════════════════════════════════════════════════════════════════════
   // THEME TOGGLE
   // ═════════════════════════════════════════════════════════════════════════
@@ -164,7 +351,10 @@
       localStorage.setItem("portfolio-theme", theme);
     } catch { /* private mode — the theme still applies for this session */ }
 
-    themeColorMeta?.setAttribute("content", theme === "light" ? "#f6f8fa" : "#0a0e13");
+    themeColorMeta?.setAttribute("content", theme === "light" ? "#f4f1ea" : "#08090a");
+
+    // The dither field inks dark-on-paper in light mode, light-on-black in dark.
+    dither?.redraw();
 
     if (themeToggle) {
       const isLight = theme === "light";
@@ -180,402 +370,6 @@
 
   themeToggle?.addEventListener("click", () => {
     setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
-  });
-
-  // ═════════════════════════════════════════════════════════════════════════
-  // TERMINAL TYPING ANIMATION
-  // Pausable (WCAG 2.2.2), skipped entirely under reduced motion, and idle
-  // whenever the hero is scrolled out of view or the tab is hidden.
-  // ═════════════════════════════════════════════════════════════════════════
-
-  const terminalLines = [
-    { type: "command", text: "python neuroatr/train.py --open-world" },
-    { type: "output",  text: "Loading SwinV2-Base backbone..." },
-    { type: "output",  text: "Dataset: MSTAR-7 (10-class, 3-unknown)" },
-    { type: "output",  text: "Calibrating knownness scores..." },
-    { type: "blank" },
-    { type: "result",  text: "Epoch 42/50  loss: 0.0347" },
-    { type: "metric",  text: "  F1 (known):       0.947" },
-    { type: "metric",  text: "  AUROC (unknown):  0.983" },
-    { type: "metric",  text: "  Rejection rate:   96.2%" },
-    { type: "blank" },
-    { type: "success", text: "✓ Checkpoint saved: best_model.pt" },
-    { type: "command", text: "python evaluate.py --benchmark all" },
-    { type: "output",  text: "Running 6 benchmark suites..." },
-    { type: "metric",  text: "  MSTAR-7:          PASS" },
-    { type: "metric",  text: "  SLICY:            PASS" },
-    { type: "metric",  text: "  Clutter:          PASS" },
-    { type: "metric",  text: "  T72 variants:     PASS" },
-    { type: "metric",  text: "  EOC depression:   PASS" },
-    { type: "metric",  text: "  FUSAR-Ship:       PASS" },
-    { type: "success", text: "✓ All benchmarks passed" }
-  ];
-
-  const CLASS_BY_TYPE = {
-    command: "cmd", output: "output", result: "output",
-    metric: "metric", success: "success"
-  };
-
-  function buildTerminalLine(line) {
-    const div = document.createElement("div");
-    div.className = "terminal-line";
-
-    if (line.type === "blank") {
-      div.innerHTML = "&nbsp;";
-      return div;
-    }
-    if (line.type === "command") {
-      const prompt = document.createElement("span");
-      prompt.className = "prompt";
-      prompt.textContent = "$ ";
-      const cmd = document.createElement("span");
-      cmd.className = "cmd";
-      cmd.textContent = line.text;
-      div.append(prompt, cmd);
-      return div;
-    }
-
-    const span = document.createElement("span");
-    span.className = CLASS_BY_TYPE[line.type] || "output";
-    span.textContent = line.text;
-    div.append(span);
-    return div;
-  }
-
-  function initTerminal() {
-    const container = document.getElementById("terminal-body");
-    const toggle = document.querySelector("[data-terminal-toggle]");
-    if (!container) return;
-
-    container.textContent = "";
-    const lineEls = terminalLines.map((line) => {
-      const el = buildTerminalLine(line);
-      container.appendChild(el);
-      return el;
-    });
-
-    const cursor = document.createElement("span");
-    cursor.className = "terminal-cursor";
-    container.appendChild(cursor);
-
-    let index = 0;
-    let timer = null;
-    let userPaused = false;
-    let inView = true;
-
-    const showAll = () => lineEls.forEach((el) => el.classList.add("visible"));
-    const stop = () => { clearTimeout(timer); timer = null; };
-
-    // Static, fully-rendered log — the information, none of the motion.
-    if (reduceMotion) {
-      showAll();
-      cursor.remove();
-      toggle?.setAttribute("hidden", "");
-      return;
-    }
-
-    function step() {
-      if (index >= lineEls.length) {
-        timer = setTimeout(() => {
-          lineEls.forEach((el) => el.classList.remove("visible"));
-          index = 0;
-          timer = setTimeout(step, 600);
-        }, 4000);
-        return;
-      }
-
-      lineEls[index].classList.add("visible");
-      const line = terminalLines[index];
-      index++;
-
-      let delay = 90;
-      if (line.type === "command") delay = 180;
-      else if (line.type === "blank") delay = 40;
-      else if (line.type === "success") delay = 250;
-
-      timer = setTimeout(step, delay);
-    }
-
-    function resume() {
-      if (timer || userPaused || !inView || document.hidden) return;
-      timer = setTimeout(step, 300);
-    }
-
-    toggle?.addEventListener("click", () => {
-      userPaused = !userPaused;
-      toggle.classList.toggle("is-paused", userPaused);
-      toggle.setAttribute(
-        "aria-label",
-        userPaused ? "Play terminal animation" : "Pause terminal animation"
-      );
-      if (userPaused) stop();
-      else resume();
-    });
-
-    document.addEventListener("visibilitychange", () => {
-      if (document.hidden) stop();
-      else resume();
-    });
-
-    if ("IntersectionObserver" in window) {
-      new IntersectionObserver(
-        ([entry]) => {
-          inView = entry.isIntersecting;
-          if (inView) resume();
-          else stop();
-        },
-        { threshold: 0 }
-      ).observe(container);
-    }
-
-    // If the user turns reduced motion on mid-session, settle immediately.
-    onMotionChange((reduced) => {
-      if (!reduced) return;
-      stop();
-      showAll();
-      cursor.remove();
-      toggle?.setAttribute("hidden", "");
-    });
-
-    timer = setTimeout(step, 800);
-  }
-
-  initTerminal();
-
-  // ═════════════════════════════════════════════════════════════════════════
-  // SAR SWEEP BACKGROUND
-  // A stylised range-azimuth field: a beam sweeps in azimuth and point
-  // scatterers flare as it crosses them, then decay. Grid and speckle are
-  // rendered once to an offscreen layer, so a frame costs one blit plus N
-  // small arcs.
-  //
-  // BEAM_ALPHA is capped deliberately. In dark theme the beam lifts the page
-  // background, and --muted body text only clears 4.5:1 while that lift stays
-  // under ~0.031 composited. Raising it will silently break AA contrast.
-  // ═════════════════════════════════════════════════════════════════════════
-
-  function initRadarSweep() {
-    const canvas = document.getElementById("radar-canvas");
-    if (!canvas || reduceMotion) return null;
-
-    const ctx = canvas.getContext("2d", { alpha: true });
-    if (!ctx) return null;
-
-    const SWEEP_SECONDS = 11;     // one full azimuth pass
-    const FLARE_HALFLIFE = 0.45;  // seconds for a return to fade by half
-    const PULSE_HALFLIFE = 0.9;   // seconds for a chip's re-illumination to settle
-    const BEAM_ALPHA = 0.05;      // see contrast note above
-    const BEAM_WIDTH = 0.16;      // trailing band, as a fraction of width
-    const CELL = 104;             // decision-chip grid pitch, css px
-
-    // Chip outlines are the tightest contrast constraint here: an 8x8 region
-    // sitting on a box corner catches two strokes at once. These peaks were
-    // tuned against a full-viewport block audit — raising them breaks AA.
-    const CHIP_BASE = 0.13;
-    const CHIP_PULSE = 0.20;
-
-    const layer = document.createElement("canvas");
-    const lctx = layer.getContext("2d");
-
-    let w = 0, h = 0, dpr = 1;
-    let scatterers = [];
-    let chips = [];
-    let beam = Math.random();
-    let frame = null;
-    let last = 0;
-
-    const palette = () =>
-      document.documentElement.dataset.theme !== "light"
-        ? { dot: "0, 255, 136", grid: "0, 212, 255", warn: "255, 176, 32" }
-        : { dot: "0, 102, 68",  grid: "0, 109, 153", warn: "138, 69, 0" };
-
-    function buildStaticLayer() {
-      if (!w || !h) return;
-      layer.width = Math.round(w * dpr);
-      layer.height = Math.round(h * dpr);
-      lctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      lctx.clearRect(0, 0, w, h);
-
-      const c = palette();
-
-      // Range gates (horizontal) read stronger than azimuth ticks, which is
-      // how a range-azimuth display actually looks. Thin lines cost very
-      // little block-average luminance, so they can carry the motif.
-      const gap = 84;
-      lctx.lineWidth = 1;
-
-      lctx.strokeStyle = `rgba(${c.grid}, 0.115)`;
-      lctx.beginPath();
-      for (let y = gap; y < h; y += gap) { lctx.moveTo(0, y + 0.5); lctx.lineTo(w, y + 0.5); }
-      lctx.stroke();
-
-      lctx.strokeStyle = `rgba(${c.grid}, 0.06)`;
-      lctx.beginPath();
-      for (let x = gap; x < w; x += gap) { lctx.moveTo(x + 0.5, 0); lctx.lineTo(x + 0.5, h); }
-      lctx.stroke();
-
-      // Speckle — the granular texture SAR is known for
-      lctx.fillStyle = `rgba(${c.dot}, 0.12)`;
-      const specks = Math.round((w * h) / 1100);
-      for (let i = 0; i < specks; i++) {
-        lctx.fillRect(Math.random() * w, Math.random() * h, 1, 1);
-      }
-    }
-
-    function seed() {
-      const count = Math.round(Math.min(90, Math.max(24, (w * h) / 20000)));
-      scatterers = Array.from({ length: count }, () => ({
-        x: Math.random(),
-        y: Math.random(),
-        r: Math.random() * 1.4 + 0.7,
-        strong: Math.random() < 0.14,
-        flare: Math.random() * 0.3
-      }));
-
-      // Decision chips: what the classifier did with each illuminated cell.
-      // Seeded already-decided so the field reads correctly on first paint —
-      // the sweep then re-pulses them rather than populating an empty screen.
-      chips = [];
-      for (let cy = 0; cy < h + CELL; cy += CELL) {
-        for (let cx = 0; cx < w + CELL; cx += CELL) {
-          const k = Math.random();
-          const kind = k < 0.13 ? "accept" : k < 0.19 ? "reject" : null;
-          if (!kind) continue;
-          chips.push({
-            x: (cx + CELL / 2) / w,
-            px: cx + 20,
-            py: cy + 20,
-            size: CELL - 40,
-            kind,
-            pulse: Math.random() * 0.2
-          });
-        }
-      }
-    }
-
-    function resize() {
-      dpr = Math.min(window.devicePixelRatio || 1, 2);
-      w = window.innerWidth;
-      h = window.innerHeight;
-      canvas.width = Math.round(w * dpr);
-      canvas.height = Math.round(h * dpr);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      buildStaticLayer();
-    }
-
-    function draw(now) {
-      const dt = last ? Math.min((now - last) / 1000, 0.05) : 0.016;
-      last = now;
-
-      const prev = beam;
-      beam = (beam + dt / SWEEP_SECONDS) % 1;
-      const wrapped = beam < prev;
-
-      ctx.clearRect(0, 0, w, h);
-      ctx.drawImage(layer, 0, 0, w, h);
-
-      const c = palette();
-      const decay = Math.pow(0.5, dt / FLARE_HALFLIFE);
-      const pulseDecay = Math.pow(0.5, dt / PULSE_HALFLIFE);
-
-      const crossedBy = (x) => (wrapped ? (x > prev || x <= beam) : (x > prev && x <= beam));
-
-      // Decision chips — accepted known class vs rejected unknown. Drawn
-      // under the scatterers so returns stay the brightest thing on screen.
-      ctx.lineWidth = 1;
-      for (const chip of chips) {
-        if (crossedBy(chip.x)) chip.pulse = 1;
-        else chip.pulse *= pulseDecay;
-
-        const reject = chip.kind === "reject";
-
-        // Amber is a darker colour than the green (relative luminance 0.53 vs
-        // 0.73), so it needs ~1.4x the alpha to land at the same luminance
-        // lift. That keeps reject chips legible without spending more of the
-        // contrast budget than an accept chip does.
-        const a = (CHIP_BASE + chip.pulse * CHIP_PULSE) * (reject ? 1.4 : 1);
-        const tone = reject ? c.warn : c.dot;
-
-        if (reject) ctx.setLineDash([2, 3]);
-        ctx.strokeStyle = `rgba(${tone}, ${a})`;
-        ctx.strokeRect(chip.px + 0.5, chip.py + 0.5, chip.size, chip.size);
-        if (reject) ctx.setLineDash([]);
-
-        // Short tick above the box, like a class label on a detection
-        ctx.fillStyle = `rgba(${tone}, ${a * 1.25})`;
-        ctx.fillRect(chip.px, chip.py - 4, reject ? 7 : 11, 1.5);
-      }
-
-      for (const s of scatterers) {
-        if (crossedBy(s.x)) s.flare = 1;
-        else s.flare *= decay;
-
-        // Peaks kept modest: a returning scatterer sits behind body text, and
-        // a hot dot centre is what drags local contrast down.
-        const alpha = (s.strong ? 0.26 : 0.14) + s.flare * (s.strong ? 0.42 : 0.30);
-        const radius = s.r * (1 + s.flare * (s.strong ? 1.5 : 0.8));
-
-        ctx.beginPath();
-        ctx.fillStyle = `rgba(${c.dot}, ${alpha})`;
-        ctx.arc(s.x * w, s.y * h, radius, 0, Math.PI * 2);
-        ctx.fill();
-      }
-
-      // Trailing band plus a brighter leading edge
-      const x = beam * w;
-      const bw = BEAM_WIDTH * w;
-      const grad = ctx.createLinearGradient(x - bw, 0, x, 0);
-      grad.addColorStop(0, `rgba(${c.dot}, 0)`);
-      grad.addColorStop(1, `rgba(${c.dot}, ${BEAM_ALPHA})`);
-      ctx.fillStyle = grad;
-      ctx.fillRect(x - bw, 0, bw, h);
-
-      ctx.fillStyle = `rgba(${c.dot}, ${BEAM_ALPHA * 1.6})`;
-      ctx.fillRect(x, 0, 1, h);
-
-      frame = requestAnimationFrame(draw);
-    }
-
-    function start() {
-      if (frame === null) { last = 0; frame = requestAnimationFrame(draw); }
-    }
-
-    function stop() {
-      if (frame !== null) { cancelAnimationFrame(frame); frame = null; }
-    }
-
-    let resizeTimer;
-    window.addEventListener("resize", () => {
-      clearTimeout(resizeTimer);
-      resizeTimer = setTimeout(() => { resize(); seed(); }, 150);
-    });
-
-    // Grid and speckle are baked per theme, so rebuild them on a theme flip.
-    new MutationObserver(buildStaticLayer).observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["data-theme"]
-    });
-
-    // A background tab should cost zero frames.
-    document.addEventListener("visibilitychange", () => {
-      if (document.hidden) stop();
-      else start();
-    });
-
-    resize();
-    seed();
-    start();
-
-    return { stop, canvas };
-  }
-
-  const radarSweep = initRadarSweep();
-
-  onMotionChange((reduced) => {
-    if (reduced && radarSweep) {
-      radarSweep.stop();
-      radarSweep.canvas.remove();
-    }
   });
 
   // ═════════════════════════════════════════════════════════════════════════
@@ -966,13 +760,15 @@
       const peak = Math.max(pdf(KNOWN.mean, KNOWN), pdf(UNKNOWN.mean, UNKNOWN));
       const Y = (d) => pad.t + plotH - (d / peak) * plotH;
 
-      const accent = css("--accent"), cyan = css("--cyan"), amber = css("--amber");
+      const known = css("--text"), unknown = css("--faint");
+      const zoneAnswer = css("--line-bright"), zoneDefer = css("--line-strong");
+      const zoneReject = css("--signal");
       const line = css("--line"), faint = css("--faint"), muted = css("--muted");
 
       ctx.clearRect(0, 0, w, h);
 
       // decision zones
-      const zones = [[0, lo, amber], [lo, hi, cyan], [hi, 1, accent]];
+      const zones = [[0, lo, zoneReject], [lo, hi, zoneDefer], [hi, 1, zoneAnswer]];
       for (const [a, b, colour] of zones) {
         ctx.fillStyle = colour;
         ctx.globalAlpha = 0.07;
@@ -999,8 +795,8 @@
         ctx.lineWidth = 1.75;
         ctx.stroke();
       };
-      curve(UNKNOWN, amber);
-      curve(KNOWN, accent);
+      curve(UNKNOWN, unknown);
+      curve(KNOWN, known);
 
       // baseline + threshold markers
       ctx.strokeStyle = line;
@@ -1010,7 +806,7 @@
       ctx.lineTo(pad.l + plotW, pad.t + plotH + 0.5);
       ctx.stroke();
 
-      ctx.strokeStyle = muted;
+      ctx.strokeStyle = css("--signal");
       ctx.setLineDash([3, 3]);
       for (const t of [lo, hi]) {
         if (t <= 0 || t >= 1) continue;
@@ -1026,9 +822,9 @@
       ctx.textBaseline = "top";
       const mid = (a, b) => X((Math.max(0, a) + Math.min(1, b)) / 2);
       const labels = [
-        ["REJECT", mid(0, lo), amber],
-        ["DEFER", mid(lo, hi), cyan],
-        ["ANSWER", mid(hi, 1), accent]
+        ["REJECT", mid(0, lo), muted],
+        ["DEFER", mid(lo, hi), muted],
+        ["ANSWER", mid(hi, 1), known]
       ];
       ctx.textAlign = "center";
       for (const [text, x, colour] of labels) {
@@ -1060,40 +856,337 @@
 
   // ═════════════════════════════════════════════════════════════════════════
   // SCROLL REVEAL + COUNT-UP TRIGGER
+  //
+  // Deliberately IntersectionObserver rather than ScrollTrigger. Reveals are
+  // the difference between "content visible" and "content invisible", so they
+  // must not depend on a CDN. GSAP layers the authored motion on top of this;
+  // it never owns the baseline.
   // ═════════════════════════════════════════════════════════════════════════
 
   const revealElements = document.querySelectorAll(".reveal");
   const counted = new WeakSet();
 
   function runCounters(scope) {
-    scope.querySelectorAll?.(".stat-number[data-count]").forEach((el) => {
+    const run = (el) => {
       if (counted.has(el)) return;
       counted.add(el);
       animateCountUp(el);
-    });
+    };
+    if (scope.matches?.("[data-count]")) run(scope);
+    scope.querySelectorAll?.("[data-count]").forEach(run);
   }
+
+  // Printing mid-animation would commit a half-counted number to paper.
+  // Snap every counter to its final value before the print snapshot.
+  window.addEventListener("beforeprint", () => {
+    document.querySelectorAll("[data-count]").forEach((el) => {
+      const target = parseFloat(el.dataset.count);
+      if (Number.isNaN(target)) return;
+      const suffix = el.dataset.suffix || "";
+      el.textContent = (target % 1 !== 0 ? target.toFixed(1) : String(target)) + suffix;
+      counted.add(el);
+    });
+    document.querySelectorAll(".reveal").forEach((el) => el.classList.add("is-visible"));
+  });
 
   if ("IntersectionObserver" in window) {
     const revealObserver = new IntersectionObserver(
       (entries, observer) => {
         entries.forEach((entry) => {
           if (!entry.isIntersecting) return;
-          entry.target.classList.add("visible");
-          observer.unobserve(entry.target);
+          entry.target.classList.add("is-visible");
           runCounters(entry.target);
+          observer.unobserve(entry.target);
         });
       },
-      { threshold: 0.12, rootMargin: "0px 0px -40px 0px" }
+      { threshold: 0.15, rootMargin: "0px 0px -8% 0px" }
     );
 
     revealElements.forEach((el) => revealObserver.observe(el));
   } else {
     revealElements.forEach((el) => {
-      el.classList.add("visible");
+      el.classList.add("is-visible");
       runCounters(el);
     });
   }
 
+  // ═════════════════════════════════════════════════════════════════════════
+  // MASKED WORD REVEAL
+  //
+  // Splitting destroys the accessible name, so the original sentence is put
+  // back on the element as aria-label and every word span is hidden from
+  // assistive tech. Spaces are preserved as real text nodes. Elements holding
+  // links or other meaningful inline markup are never split.
+  // ═════════════════════════════════════════════════════════════════════════
+
+  const splitTargets = [...document.querySelectorAll("[data-split]")];
+
+  function splitWords(el) {
+    if (el.dataset.splitReady === "true") return [];
+
+    // Only split plain text. Anything with element children keeps its markup.
+    if (el.children.length > 0) {
+      el.dataset.splitReady = "true";
+      el.classList.add("is-split");
+      return [];
+    }
+
+    const text = el.textContent || "";
+    const parts = text.split(/(\s+)/);
+    const words = [];
+
+    el.textContent = "";
+    el.setAttribute("aria-label", text.trim());
+
+    parts.forEach((part) => {
+      if (!part.trim()) {
+        el.appendChild(document.createTextNode(part));
+        return;
+      }
+      const mask = document.createElement("span");
+      mask.className = "word-mask";
+      mask.setAttribute("aria-hidden", "true");
+
+      const word = document.createElement("span");
+      word.className = "word";
+      word.textContent = part;
+
+      mask.appendChild(word);
+      el.appendChild(mask);
+      words.push(word);
+    });
+
+    el.dataset.splitReady = "true";
+    el.classList.add("is-split");
+    return words;
+  }
+
+  // Insurance: if a tween is somehow never created after a split, the words
+  // would sit at translateY(110%) forever. Snap any stragglers into place.
+  function releaseStrandedWords() {
+    document.querySelectorAll(".word").forEach((w) => {
+      const t = getComputedStyle(w).transform;
+      if (t && t !== "none" && !w.dataset.animated) w.style.transform = "none";
+    });
+  }
+
+  // ═════════════════════════════════════════════════════════════════════════
+  // TIMELINE PROGRESS RAIL
+  //
+  // Measured between the FIRST and LAST dot centre, not the section bounds —
+  // otherwise the head and the active step disagree at both ends. Writes only
+  // scaleY, so the fill stays on the compositor.
+  // ═════════════════════════════════════════════════════════════════════════
+
+  function initTimeline() {
+    const wrap = document.querySelector("[data-timeline]");
+    if (!wrap) return null;
+
+    const fill = wrap.querySelector("[data-timeline-fill]");
+    const rail = wrap.querySelector(".timeline-rail");
+    const steps = [...wrap.querySelectorAll("[data-step]")];
+    if (!fill || !rail || !steps.length) return null;
+
+    let start = 0, end = 0, centres = [];
+
+    function measure() {
+      const wrapTop = wrap.getBoundingClientRect().top + window.scrollY;
+      const dots = steps.map((s) => s.querySelector(".timeline-dot"));
+      if (dots.some((d) => !d)) return false;
+
+      centres = dots.map((d) => {
+        const r = d.getBoundingClientRect();
+        return r.top + window.scrollY + r.height / 2;
+      });
+
+      start = centres[0];
+      end = centres[centres.length - 1];
+
+      // Position the rail to run through the dot column.
+      const firstDot = dots[0].getBoundingClientRect();
+      const wrapRect = wrap.getBoundingClientRect();
+      rail.style.setProperty("--rail-x", `${firstDot.left - wrapRect.left + firstDot.width / 2}px`);
+      rail.style.top = `${start - wrapTop}px`;
+      rail.style.bottom = "auto";
+      rail.style.height = `${Math.max(0, end - start)}px`;
+      return end > start;
+    }
+
+    function update() {
+      if (end <= start) return;
+      const anchor = window.scrollY + window.innerHeight * 0.55;
+      const progress = Math.min(1, Math.max(0, (anchor - start) / (end - start)));
+      fill.style.setProperty("--progress", String(progress));
+
+      const head = start + progress * (end - start);
+      steps.forEach((step, i) => {
+        step.classList.toggle("is-reached", centres[i] <= head + 1);
+      });
+    }
+
+    function refresh() {
+      if (measure()) update();
+    }
+
+    if (reduceMotion) {
+      // Completed state, no scrubbing.
+      measure();
+      fill.style.setProperty("--progress", "1");
+      steps.forEach((s) => s.classList.add("is-reached"));
+      return { refresh: measure };
+    }
+
+    let ticking = false;
+    function onScroll() {
+      if (ticking) return;
+      ticking = true;
+      requestAnimationFrame(() => { update(); ticking = false; });
+    }
+
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", refresh);
+    document.fonts?.ready.then(refresh);
+
+    refresh();
+    return { refresh };
+  }
+
+  const timeline = initTimeline();
+
+  // ═════════════════════════════════════════════════════════════════════════
+  // ENHANCEMENT LAYER — GSAP + Lenis + Three.js
+  //
+  // All three are dynamic imports behind try/catch. If the CDN is blocked or
+  // slow, every one of these silently degrades and the page is unaffected.
+  // Exactly one smooth-scroll engine is ever installed.
+  // ═════════════════════════════════════════════════════════════════════════
+
+  async function initEnhancements() {
+    if (reduceMotion) return;
+
+    let gsap, ScrollTrigger;
+    try {
+      const [gsapMod, stMod] = await Promise.all([
+        import("gsap"),
+        import("gsap/ScrollTrigger")
+      ]);
+      gsap = gsapMod.gsap || gsapMod.default;
+      ScrollTrigger = stMod.default || stMod.ScrollTrigger;
+      gsap.registerPlugin(ScrollTrigger);
+      gsap.defaults({ ease: "power3.out", duration: 0.85 });
+    } catch {
+      // No GSAP: headings are already readable — they were never hidden.
+      gsap = null;
+    }
+
+    // ── Smooth scroll. Lenis only, never alongside another engine. ──
+    if (gsap) {
+      try {
+        const { default: Lenis } = await import("lenis");
+        const lenis = new Lenis({
+          lerp: 0.08,
+          smoothWheel: true,
+          wheelMultiplier: 0.9,
+          anchors: true
+        });
+        lenis.on("scroll", ScrollTrigger.update);
+        lenis.on("scroll", () => timeline?.refresh?.());
+        gsap.ticker.add((time) => lenis.raf(time * 1000));
+        gsap.ticker.lagSmoothing(0);
+      } catch {
+        /* native scrolling is a perfectly good fallback */
+      }
+    }
+
+    // ── Masked word reveals on section headings ──
+    if (gsap) {
+      splitTargets.forEach((el) => {
+        const words = splitWords(el);
+        if (!words.length) return;
+        words.forEach((w) => { w.dataset.animated = "true"; });
+        gsap.fromTo(
+          words,
+          { yPercent: 110 },
+          {
+            yPercent: 0,
+            duration: 0.85,
+            ease: "power3.out",
+            stagger: 0.035,
+            scrollTrigger: { trigger: el, start: "top 82%", once: true }
+          }
+        );
+      });
+
+      // Layout settles after fonts land; re-measure everything once.
+      document.fonts?.ready.then(() => {
+        ScrollTrigger.refresh();
+        timeline?.refresh?.();
+      });
+    }
+
+    setTimeout(releaseStrandedWords, 2500);
+
+    // ── WebGL centrepiece, loaded last and only if it can be used ──
+    initWireframe();
+  }
+
+  // ═════════════════════════════════════════════════════════════════════════
+  // WIREFRAME CENTREPIECE LOADER
+  //
+  // Three.js is ~160KB gzipped, so it is imported only after a WebGL context
+  // is confirmed and only when the diagram is actually near the viewport.
+  // The static SVG has already rendered by this point; the canvas replaces it
+  // rather than the page waiting on it.
+  // ═════════════════════════════════════════════════════════════════════════
+
+  function hasWebGL() {
+    try {
+      const c = document.createElement("canvas");
+      return !!(c.getContext("webgl2") || c.getContext("webgl"));
+    } catch {
+      return false;
+    }
+  }
+
+  function initWireframe() {
+    const figure = document.querySelector("[data-diagram]");
+    const canvas = document.querySelector("[data-diagram-canvas]");
+    if (!figure || !canvas || reduceMotion || !hasWebGL()) return;
+
+    let started = false;
+
+    const load = async () => {
+      if (started) return;
+      started = true;
+      try {
+        const mod = await import("./wireframe.js");
+        const scene = await mod.createWireframe({
+          canvas,
+          links: document.querySelector("[data-diagram-links]"),
+          token,
+          onMotionChange
+        });
+        if (scene) root.classList.add("webgl");
+      } catch {
+        /* static SVG remains visible; nothing to undo */
+      }
+    };
+
+    if ("IntersectionObserver" in window) {
+      const io = new IntersectionObserver((entries) => {
+        entries.forEach((entry) => {
+          if (!entry.isIntersecting) return;
+          io.disconnect();
+          load();
+        });
+      }, { rootMargin: "200px" });
+      io.observe(figure);
+    } else {
+      load();
+    }
+  }
+
+  initEnhancements();
   // ═════════════════════════════════════════════════════════════════════════
   // ACTIVE NAV HIGHLIGHT
   // IntersectionObserver instead of a scroll handler that read offsetTop on
