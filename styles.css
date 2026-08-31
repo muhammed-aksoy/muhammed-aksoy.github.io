@@ -172,11 +172,12 @@ body {
   width: 100vw;
   height: 100vh;
   pointer-events: none;
-  opacity: 0.7;
+  opacity: 1;
 }
 
-/* The paper interior takes the field lighter than the dark ground does. */
-[data-theme="light"] #particle-canvas { opacity: 0.45; }
+/* Paper needs the network at close to full strength too — a dark-green node
+   at half opacity on warm paper reads as a smudge rather than a point. */
+[data-theme="light"] #particle-canvas { opacity: 0.9; }
 
 body > * { position: relative; z-index: 1; }
 
@@ -554,11 +555,44 @@ body > * { position: relative; z-index: 1; }
 }
 
 /* Positions mirror the SVG viewBox (600 x 460) so labels and object agree. */
+/* One row per decision branch. Each row carries a key matching its
+   terminal's weight and colour, so the mapping survives the object
+   rotating — position alone could not carry it. */
+.anno-out-row {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  line-height: 1.6;
+}
+
+.anno-key {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--muted);
+  flex-shrink: 0;
+}
+
+.anno-out-row--defer { opacity: 0.8; }
+.anno-out-row--defer .anno-key { width: 3px; height: 3px; }
+
+.anno-out-row--reject { color: var(--signal); }
+.anno-out-row--reject .anno-key { width: 6px; height: 6px; background: var(--signal); }
+
+/* In WebGL mode the fan's endpoints move as the object turns, so a fixed
+   connector to one of them would wander across the label. The keys above
+   carry the mapping instead. */
+.js.webgl .diagram-links path[data-link="out"] { display: none; }
+
 .anno--in       { left: 2.3%;  top: 86%;   max-width: 34%; }
 .anno--backbone { left: 2.3%;  top: 49%;   max-width: 34%; }
 .anno--embed    { left: 38%;   top: 6.5%;  max-width: 30%; }
 .anno--tau      { left: 50%;   top: 65%;   max-width: 30%; }
-.anno--out      { left: 72%;   top: 53%;   max-width: 27%; }
+/* The static SVG and the WebGL scene place the fan differently, so the
+   label that names it is positioned per mode rather than compromised
+   between the two. */
+.anno--out      { left: 72%;   top: 50%;   max-width: 26%; }
+.js.webgl .anno--out { left: 79%; top: 20%; max-width: 21%; }
 
 .diagram-caption {
   margin-top: 0.75rem;
@@ -1081,6 +1115,11 @@ body > * { position: relative; z-index: 1; }
 .rc-cam { stroke: var(--line-bright); }
 .rc-edge { stroke: var(--muted); }
 .rc-pts { fill: var(--text); }
+.rc-plan { stroke: var(--line-bright); }
+/* The satellite pass is what starts the reconstruction, so it carries the
+   signal colour here — matching the WebGL version. */
+.rc-sat { stroke: var(--signal); }
+.rc-swath { stroke: var(--signal); opacity: 0.35; }
 
 .recon-caption {
   margin-top: 0.5rem;

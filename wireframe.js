@@ -71,7 +71,26 @@ export async function createWireframe({ canvas, links, token, onMotionChange }) 
     materials.signal.color = signal;
     pointMaterials.node.color = muted;
     pointMaterials.signal.color = signal;
+
+    // Branch and flow materials are built after this first runs. `typeof` is
+    // NOT a safe guard here: these are `const`, so touching them in the
+    // temporal dead zone throws ReferenceError rather than reporting
+    // "undefined" — and the loader's catch would swallow it, silently
+    // dropping the whole scene back to the static SVG.
+    if (!built) return;
+
+    // The fan is the conclusion of the whole figure, so it sits a step
+    // brighter than the structure that leads to it — --line-bright is a
+    // shell colour and disappears at this scale.
+    for (const b of branches) {
+      const c = b.key === "reject" ? signal : muted;
+      b.mat.color = c;
+      b.terminal.material.color = c;
+    }
+    flowMat.color = new THREE.Color(token("--text") || "#f2f3f4");
   }
+
+  let built = false;
   applyTheme();
 
   /* ── Geometry helpers ────────────────────────────────────────────────── */
@@ -177,25 +196,92 @@ export async function createWireframe({ canvas, links, token, onMotionChange }) 
   tau.computeLineDistances();
   object.add(tau);
 
-  /* ── 5. Decision fan ────────────────────────────────────────────────── */
+  /* ── 5. Decision fan ──────────────────────────────────────────────────
+     The three outcomes are not interchangeable, so they are not drawn
+     alike. Predict commits: a solid branch to a filled terminal. Defer
+     hands over: a dashed branch to an open terminal. Reject refuses: the
+     signal colour, the only place it appears in this figure.
+     ── */
+  const HUB = new THREE.Vector3(1.35, 0, 0);
+
   const decisions = [
-    { dir: new THREE.Vector3(1, 0.75, 0.2), material: materials.edge },   // predict
-    { dir: new THREE.Vector3(1, 0, -0.15), material: materials.edge },    // defer
-    { dir: new THREE.Vector3(1, -0.75, 0.1), material: materials.signal } // reject
+    { key: "predict", dir: new THREE.Vector3(1, 0.78, 0.2), dashed: false, signal: false },
+    { key: "defer",   dir: new THREE.Vector3(1, 0, -0.15),  dashed: true,  signal: false },
+    { key: "reject",  dir: new THREE.Vector3(1, -0.78, 0.1), dashed: false, signal: true }
   ];
 
-  const decisionEnds = decisions.map(({ dir, material }) => {
-    const from = new THREE.Vector3(1.35, 0, 0).add(dir.clone().normalize().multiplyScalar(1.15));
-    const to = new THREE.Vector3(1.35, 0, 0).add(dir.clone().normalize().multiplyScalar(2.5));
-    object.add(lineBetween(from, to, material));
+  const branches = decisions.map(({ key, dir, dashed, signal }) => {
+    const unit = dir.clone().normalize();
+    const from = HUB.clone().add(unit.clone().multiplyScalar(1.15));
+    // Shorter than the branches want to be, so the right gutter stays free
+    // for the labels that name them. An unlabelled fan is just three lines.
+    const to = HUB.clone().add(unit.clone().multiplyScalar(2.05));
 
+    let mat;
+    if (signal) {
+      mat = materials.signal.clone();
+    } else if (dashed) {
+      // Deferring is a weaker commitment than answering; the line says so.
+      mat = new THREE.LineDashedMaterial({
+        transparent: true, opacity: 0.7, dashSize: 0.14, gapSize: 0.1
+      });
+      mat.color = materials.edge.color;
+    } else {
+      mat = materials.edge.clone();
+    }
+    disposables.push(mat);
+
+    const line = lineBetween(from, to, mat);
+    if (dashed) line.computeLineDistances();
+    object.add(line);
+
+    // Terminal weight carries the same ranking as the line. A ring-versus-dot
+    // distinction was tried and dropped: at the size this figure actually
+    // renders, both are three pixels and read identically.
+    const tMat = new THREE.PointsMaterial({
+      size: signal ? 6.5 : (dashed ? 4 : 6),
+      sizeAttenuation: false,
+      transparent: true,
+      opacity: dashed ? 0.75 : 1
+    });
+    disposables.push(tMat);
     const g = track(new THREE.BufferGeometry().setFromPoints([to]));
-    const point = new THREE.Points(
-      g, material === materials.signal ? pointMaterials.signal : pointMaterials.node
-    );
-    object.add(point);
-    return to;
+    const terminal = new THREE.Points(g, tMat);
+    object.add(terminal);
+
+    return { key, from, to, unit, line, terminal, mat };
   });
+
+  const decisionEnds = branches.map((b) => b.to);
+
+  /* ── 6. Flow ──────────────────────────────────────────────────────────
+     A sample travelling the path, so the figure shows a mechanism rather
+     than a still diagram: in through the stages, into the embedding, then
+     out along exactly one branch. The chosen branch cycles, so all three
+     outcomes are seen without implying any is the usual one.
+     ── */
+  const FLOW_STOPS = [
+    new THREE.Vector3(-3.1, 0, 0),
+    new THREE.Vector3(-1.7, 0, 0),
+    new THREE.Vector3(-0.85, 0, 0),
+    new THREE.Vector3(0, 0, 0),
+    HUB.clone()
+  ];
+
+  const flowGeo = track(new THREE.BufferGeometry());
+  flowGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(3), 3));
+  const flowMat = new THREE.PointsMaterial({
+    size: 5.5, sizeAttenuation: false, transparent: true, opacity: 0
+  });
+  disposables.push(flowMat);
+  const flowDot = new THREE.Points(flowGeo, flowMat);
+  object.add(flowDot);
+
+  const flowPos = new THREE.Vector3();
+
+  // Everything the theme needs to re-ink now exists.
+  built = true;
+  applyTheme();
 
   /* ── Connector anchors ──────────────────────────────────────────────────
      Each maps to one DOM label. These are LOCAL positions; they get the
@@ -217,24 +303,63 @@ export async function createWireframe({ canvas, links, token, onMotionChange }) 
     links.querySelectorAll("path[data-link]").forEach((path) => {
       const key = path.dataset.link;
       if (!anchors[key]) return;
-      const nums = (path.getAttribute("d") || "").match(/-?\d+(?:\.\d+)?/g);
-      if (!nums || nums.length < 4) return;
-      connectors.push({
-        path,
-        key,
-        head: `M${nums[0]} ${nums[1]} L${nums[2]} ${nums[3]} L`
-      });
+      const label = document.querySelector(`.anno--${key}`);
+      connectors.push({ path, key, label, start: null });
     });
+  }
+
+  /* The authored `d` on each connector is drawn for the static SVG's layout.
+     Once the WebGL scene takes over, the object side moves every frame AND
+     the labels sit at different CSS positions, so a connector that keeps its
+     authored start wanders across its own text. Measure where each label
+     actually is and start there.
+
+     Measured on resize only: the offset of a label inside the stage does not
+     change on scroll, and getBoundingClientRect() per label per frame would
+     force synchronous layout on every tick. */
+  function cacheAnchorStarts() {
+    const stage = canvas.getBoundingClientRect();
+    if (!stage.width || !stage.height) return;
+    const sx = VIEW_W / stage.width;
+    const sy = VIEW_H / stage.height;
+
+    for (const c of connectors) {
+      if (!c.label) { c.start = null; continue; }
+      const r = c.label.getBoundingClientRect();
+      if (!r.width) { c.start = null; continue; }
+      // Leave from the middle of the label's own box, in viewBox units.
+      c.start = {
+        x: (r.left - stage.left + r.width / 2) * sx,
+        y: (r.top - stage.top + r.height / 2) * sy
+      };
+    }
   }
 
   const projected = new THREE.Vector3();
 
   function updateConnectors() {
-    for (const { path, key, head } of connectors) {
-      projected.copy(anchors[key]).applyMatrix4(object.matrixWorld).project(camera);
+    for (const c of connectors) {
+      projected.copy(anchors[c.key]).applyMatrix4(object.matrixWorld).project(camera);
       const x = (projected.x * 0.5 + 0.5) * VIEW_W;
       const y = (1 - (projected.y * 0.5 + 0.5)) * VIEW_H;
-      path.setAttribute("d", `${head}${x.toFixed(1)} ${y.toFixed(1)}`);
+
+      if (!c.start) continue;
+
+      // Stop short of both ends so the line touches neither the text nor the
+      // node it points at.
+      const dx = x - c.start.x;
+      const dy = y - c.start.y;
+      const len = Math.hypot(dx, dy) || 1;
+      const pad = Math.min(34, len * 0.28);
+      const ux = dx / len, uy = dy / len;
+      const x0 = c.start.x + ux * pad;
+      const y0 = c.start.y + uy * pad;
+      const x1 = x - ux * 7;
+      const y1 = y - uy * 7;
+
+      c.path.setAttribute(
+        "d", `M${x0.toFixed(1)} ${y0.toFixed(1)} L${x1.toFixed(1)} ${y1.toFixed(1)}`
+      );
     }
   }
 
@@ -257,22 +382,102 @@ export async function createWireframe({ canvas, links, token, onMotionChange }) 
   let elapsed = 0;
   let lastTime = 0;
 
+  // Passive parallax, not a product viewer: one damped normalized target
+  // split across the camera and the object in opposing, unequal amounts.
+  const BASE_CAM = camera.position.clone();
+  const pointerTarget = { x: 0, y: 0 };
+  const smooth = { x: 0, y: 0 };
+  const coarse = window.matchMedia("(hover: none)").matches;
+
+  // Cached from ResizeObserver — reading the rect on every pointermove
+  // forces synchronous layout and turns a light effect into frame spikes.
+  let rect = { left: 0, top: 0, width: 1, height: 1 };
+  function cacheRect() {
+    const r = canvas.getBoundingClientRect();
+    rect = { left: r.left, top: r.top, width: r.width || 1, height: r.height || 1 };
+  }
+
+  function onPointerMove(e) {
+    if (e.pointerType === "touch") return;
+    pointerTarget.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+    pointerTarget.y = ((e.clientY - rect.top) / rect.height) * 2 - 1;
+  }
+
+  function releasePointer() {
+    pointerTarget.x = 0;
+    pointerTarget.y = 0;
+  }
+
+  if (!coarse) {
+    window.addEventListener("pointermove", onPointerMove, { passive: true });
+    window.addEventListener("blur", releasePointer);
+    document.addEventListener("pointerleave", releasePointer);
+  }
+
   function frame(now) {
     if (!running) return;
     raf = requestAnimationFrame(frame);
 
-    const dt = lastTime ? Math.min((now - lastTime) / 1000, 0.05) : 0;
+    // Clamped so a backgrounded tab does not resume with a jump.
+    const dt = lastTime ? Math.min((now - lastTime) / 1000, 1 / 30) : 0;
     lastTime = now;
     elapsed += dt;
 
+    // Pointer parallax. Damped per elapsed time rather than per frame, so it
+    // feels the same at 30, 60 and 120Hz.
+    const alpha = 1 - Math.pow(1 - 0.055, dt * 60);
+    smooth.x += (pointerTarget.x - smooth.x) * alpha;
+    smooth.y += (pointerTarget.y - smooth.y) * alpha;
+
     // Calm and analytical: a slow turn plus a shallow drift. No bounce.
-    object.rotation.y = Math.sin(elapsed * 0.18) * 0.32 + 0.1;
-    object.rotation.x = Math.sin(elapsed * 0.13) * 0.1;
+    // The pointer adds to that pose; it never replaces it, so the figure
+    // still reads correctly for anyone who never moves a mouse.
+    object.rotation.y = Math.sin(elapsed * 0.18) * 0.32 + 0.1 + smooth.x * 0.26;
+    object.rotation.x = Math.sin(elapsed * 0.13) * 0.1 + smooth.y * 0.12;
     object.position.y = Math.sin(elapsed * 0.4) * 0.05;
+
+    // Camera arcs the opposite way and carries only part of the travel, so
+    // the scene pivots around the subject instead of sliding as one slab.
+    // The look-at carries the pointer OFFSET, not the absolute position —
+    // carrying the absolute y would aim the camera at its own height and
+    // flatten the pipeline to an edge-on row.
+    const offX = -smooth.x * 0.85;
+    const offY = smooth.y * 0.5;
+    camera.position.x = BASE_CAM.x + offX;
+    camera.position.y = BASE_CAM.y + offY;
+    camera.lookAt(offX * 0.42, offY * 0.42, 0);
+
+    updateFlow();
 
     object.updateMatrixWorld();
     renderer.render(scene, camera);
     updateConnectors();
+  }
+
+  /* One sample walking the path: through the stages, into the embedding,
+     then out along a single branch. Fades at both ends so it enters and
+     leaves rather than popping. */
+  function updateFlow() {
+    const CYCLE = 5.2;
+    const t = (elapsed % CYCLE) / CYCLE;
+    const legs = FLOW_STOPS.length - 1;
+    const INBOUND = 0.62;          // share of the cycle spent reaching the hub
+
+    if (t < INBOUND) {
+      const u = (t / INBOUND) * legs;
+      const i = Math.min(legs - 1, Math.floor(u));
+      flowPos.lerpVectors(FLOW_STOPS[i], FLOW_STOPS[i + 1], u - i);
+    } else {
+      // Which outcome this sample takes; cycles so none looks like the norm.
+      const branch = branches[Math.floor(elapsed / CYCLE) % branches.length];
+      const u = (t - INBOUND) / (1 - INBOUND);
+      flowPos.lerpVectors(branch.from, branch.to, u);
+    }
+
+    const fade = Math.min(1, Math.min(t, 1 - t) * 12);
+    flowMat.opacity = fade * 0.95;
+    flowGeo.attributes.position.setXYZ(0, flowPos.x, flowPos.y, flowPos.z);
+    flowGeo.attributes.position.needsUpdate = true;
   }
 
   function start() {
@@ -299,6 +504,10 @@ export async function createWireframe({ canvas, links, token, onMotionChange }) 
     themeObserver?.disconnect();
     canvas.removeEventListener("webglcontextlost", onContextLost);
     canvas.removeEventListener("webglcontextrestored", onContextRestored);
+    window.removeEventListener("pointermove", onPointerMove);
+    window.removeEventListener("blur", releasePointer);
+    document.removeEventListener("pointerleave", releasePointer);
+    window.removeEventListener("scroll", cacheRect);
 
     disposables.forEach((g) => g.dispose());
     Object.values(materials).forEach((m) => m.dispose());
@@ -342,10 +551,19 @@ export async function createWireframe({ canvas, links, token, onMotionChange }) 
   else { onScreen = true; }
 
   const resizeObserver = "ResizeObserver" in window
-    ? new ResizeObserver(() => { resize(); renderer.render(scene, camera); updateConnectors(); })
+    ? new ResizeObserver(() => {
+        resize();
+        cacheRect();
+        cacheAnchorStarts();
+        renderer.render(scene, camera);
+        updateConnectors();
+      })
     : null;
   if (resizeObserver) resizeObserver.observe(canvas);
-  else window.addEventListener("resize", resize);
+  else window.addEventListener("resize", () => { resize(); cacheRect(); });
+
+  // The stage moves with the page, so the cached rect has to follow it.
+  window.addEventListener("scroll", cacheRect, { passive: true });
 
   // Track theme swaps so the object re-inks with the rest of the page.
   const themeObserver = new MutationObserver(() => {
@@ -368,6 +586,9 @@ export async function createWireframe({ canvas, links, token, onMotionChange }) 
 
   // First paint before handing back, so the swap from SVG to canvas is clean.
   resize();
+  cacheRect();
+  cacheAnchorStarts();
+  updateFlow();
   object.updateMatrixWorld();
   renderer.render(scene, camera);
   updateConnectors();

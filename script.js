@@ -219,7 +219,7 @@
         y: Math.random() * h,
         vx: (Math.random() - 0.5) * 0.4,
         vy: (Math.random() - 0.5) * 0.4,
-        r: Math.random() * 1.5 + 0.5
+        r: Math.random() * 1.5 + 0.95
       }));
     }
 
@@ -230,7 +230,7 @@
 
       const isDark = document.documentElement.dataset.theme !== "light";
       const dotColor = isDark ? "0, 255, 136" : "0, 102, 68";
-      const lineColor = isDark ? "0, 212, 255" : "0, 109, 153";
+      const lineColor = isDark ? "0, 212, 255" : "0, 88, 124";
 
       // Squared-distance comparison avoids ~n²/2 sqrt calls per frame.
       const maxSq = CONNECTION_DIST * CONNECTION_DIST;
@@ -243,7 +243,7 @@
           const distSq = dx * dx + dy * dy;
           if (distSq >= maxSq) continue;
 
-          const alpha = (1 - Math.sqrt(distSq) / CONNECTION_DIST) * 0.25;
+          const alpha = (1 - Math.sqrt(distSq) / CONNECTION_DIST) * 0.4;
           ctx.beginPath();
           ctx.strokeStyle = `rgba(${lineColor}, ${alpha})`;
           ctx.moveTo(particles[i].x, particles[i].y);
@@ -252,7 +252,7 @@
         }
       }
 
-      ctx.fillStyle = `rgba(${dotColor}, 0.6)`;
+      ctx.fillStyle = `rgba(${dotColor}, 0.92)`;
       for (const p of particles) {
         if (advance) {
           const mdx = mouse.x - p.x;

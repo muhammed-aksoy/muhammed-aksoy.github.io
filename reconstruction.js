@@ -38,6 +38,9 @@ export async function createReconstruction({ canvas, token, onMotionChange }) {
     cam: new THREE.LineBasicMaterial({ transparent: true, opacity: 0.9 }),
     ray: new THREE.LineBasicMaterial({ transparent: true, opacity: 0.22 }),
     edge: new THREE.LineBasicMaterial({ transparent: true, opacity: 0 }),
+    plan: new THREE.LineBasicMaterial({ transparent: true, opacity: 0 }),
+    sat: new THREE.LineBasicMaterial({ transparent: true, opacity: 0.9 }),
+    swath: new THREE.LineBasicMaterial({ transparent: true, opacity: 0 }),
     pts: new THREE.PointsMaterial({
       size: 2.6, sizeAttenuation: false, transparent: true, opacity: 0.95
     })
@@ -49,6 +52,11 @@ export async function createReconstruction({ canvas, token, onMotionChange }) {
     mats.ray.color = new THREE.Color(token("--line-bright") || "#4a4f55");
     mats.edge.color = new THREE.Color(token("--muted") || "#a1a5aa");
     mats.pts.color = new THREE.Color(token("--text") || "#f2f3f4");
+    // The satellite and its swath are the one signal-coloured thing here:
+    // they mark the pass that starts the whole reconstruction.
+    mats.sat.color = new THREE.Color(token("--signal") || "#e08c3e");
+    mats.swath.color = new THREE.Color(token("--signal") || "#e08c3e");
+    mats.plan.color = new THREE.Color(token("--line-bright") || "#4a4f55");
   }
   applyTheme();
 
@@ -67,18 +75,38 @@ export async function createReconstruction({ canvas, token, onMotionChange }) {
     keep(new THREE.BufferGeometry().setFromPoints(gpts)), mats.grid
   ));
 
-  /* ── Subject: the small massing the cameras are reconstructing ── */
+  /* ── Subject: a small site. `pos` is the footprint centre ON the ground;
+       height is size[1], so a block always grows upward from its own
+       footprint rather than from thin air. ── */
   const blocks = [
-    { pos: [-0.5, 0.62, -0.25], size: [1.25, 1.25, 1.15] },
-    { pos: [0.78, 0.4, 0.4], size: [1.0, 0.8, 1.0] }
+    { pos: [-0.55, -0.3], size: [1.25, 1.3, 1.15] },
+    { pos: [0.8, 0.42], size: [1.0, 0.85, 1.0] },
+    { pos: [0.1, -1.2], size: [0.7, 0.6, 0.8] }
   ];
 
-  blocks.forEach(({ pos, size }) => {
+  /* Footprints are surveyed before anything is modelled, so they are drawn
+     first and stay: the buildings rise out of them. */
+  const footprints = blocks.map(({ pos, size }) => {
+    const hx = size[0] / 2, hz = size[2] / 2;
+    const g = keep(new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(pos[0] - hx, 0.004, pos[1] - hz),
+      new THREE.Vector3(pos[0] + hx, 0.004, pos[1] - hz),
+      new THREE.Vector3(pos[0] + hx, 0.004, pos[1] + hz),
+      new THREE.Vector3(pos[0] - hx, 0.004, pos[1] + hz),
+      new THREE.Vector3(pos[0] - hx, 0.004, pos[1] - hz)
+    ]));
+    const line = new THREE.Line(g, mats.plan);
+    world.add(line);
+    return line;
+  });
+
+  const shells = blocks.map(({ pos, size }) => {
     const box = new THREE.BoxGeometry(size[0], size[1], size[2]);
     const e = new THREE.LineSegments(keep(new THREE.EdgesGeometry(box)), mats.edge);
     box.dispose();
-    e.position.set(pos[0], pos[1], pos[2]);
+    e.position.set(pos[0], size[1] / 2, pos[1]);
     world.add(e);
+    return { mesh: e, height: size[1], x: pos[0], z: pos[1] };
   });
 
   /* ── Point cloud sampled across the visible faces of that massing ── */
@@ -86,8 +114,9 @@ export async function createReconstruction({ canvas, token, onMotionChange }) {
   const cloud = new Float32Array(CLOUD * 3);
   for (let i = 0; i < CLOUD; i++) {
     const b = blocks[i % blocks.length];
-    const cx = b.pos[0], cy = b.pos[1], cz = b.pos[2];
+    const cx = b.pos[0], cz = b.pos[1];
     const sx = b.size[0], sy = b.size[1], sz = b.size[2];
+    const cy = sy / 2;
     const u = Math.random() - 0.5, v = Math.random() - 0.5;
 
     // Pick a face, then jitter slightly off it — real clouds are noisy.
@@ -108,6 +137,54 @@ export async function createReconstruction({ canvas, token, onMotionChange }) {
   cloudGeo.setAttribute("position", new THREE.BufferAttribute(cloud, 3));
   cloudGeo.setDrawRange(0, 0);
   world.add(new THREE.Points(cloudGeo, mats.pts));
+
+  /* ── Satellite ────────────────────────────────────────────────────────
+     The other half of the capture: a nadir pass that covers the whole tile
+     at once and lays down the footprints, before the ground stations add
+     the facades the satellite cannot see. Drawn above and outside the
+     station arc so the two sources read as different things.
+     ── */
+  const satellite = new THREE.Group();
+  satellite.position.set(-1.2, 2.55, -1.55);
+  world.add(satellite);
+
+  // Body
+  const satBody = new THREE.BoxGeometry(0.44, 0.3, 0.38);
+  satellite.add(new THREE.LineSegments(keep(new THREE.EdgesGeometry(satBody)), mats.sat));
+  satBody.dispose();
+
+  // Solar wings, one either side
+  [-1, 1].forEach((side) => {
+    const panel = new THREE.PlaneGeometry(0.62, 0.26);
+    const p = new THREE.LineSegments(keep(new THREE.EdgesGeometry(panel)), mats.sat);
+    panel.dispose();
+    p.position.x = side * 0.56;
+    p.rotation.x = Math.PI / 2;
+    satellite.add(p);
+    // A couple of cell divisions so it reads as a panel, not a card.
+    for (const t of [-0.16, 0, 0.16]) {
+      satellite.add(new THREE.Line(
+        keep(new THREE.BufferGeometry().setFromPoints([
+          new THREE.Vector3(side * 0.56 + t, 0, -0.13),
+          new THREE.Vector3(side * 0.56 + t, 0, 0.13)
+        ])), mats.sat
+      ));
+    }
+  });
+
+  // Nadir footprint: a wide frustum from the satellite down over the tile.
+  const satSwath = [];
+  [[-HALF, -HALF], [HALF, -HALF], [HALF, HALF], [-HALF, HALF]].forEach((c, k, arr) => {
+    const corner = new THREE.Vector3(c[0], 0, c[1]);
+    const from = satellite.position.clone();
+    satSwath.push(from, corner.clone());
+    const next = arr[(k + 1) % arr.length];
+    satSwath.push(corner.clone(), new THREE.Vector3(next[0], 0, next[1]));
+  });
+  const satBeam = new THREE.LineSegments(
+    keep(new THREE.BufferGeometry().setFromPoints(satSwath)), mats.swath
+  );
+  world.add(satBeam);
 
   /* ── Camera stations on an arc above the tile ── */
   const STATIONS = 5;
@@ -180,8 +257,9 @@ export async function createReconstruction({ canvas, token, onMotionChange }) {
   }
 
   /* ── capture → accumulate → resolve, then reset ── */
-  const CYCLE = 11;      // seconds for a full pass
-  const CAPTURE = 5.5;   // stations fire across this window
+  const CYCLE = 12;      // seconds for a full pass
+  const SAT_PASS = 1.9;  // satellite sweep + footprint survey
+  const CAPTURE = 6.4;   // ground stations finish firing by here
 
   let raf = 0, running = false, onScreen = false, lost = false;
 
@@ -196,13 +274,28 @@ export async function createReconstruction({ canvas, token, onMotionChange }) {
   function applyPhase() {
     // Orbit slowly, so the structure reads as volume rather than a sprite.
     const orbit = (elapsed / CYCLE) * Math.PI * 2 * 0.35 + 0.6;
-    camera.position.set(Math.cos(orbit) * 5.5, 2.95, Math.sin(orbit) * 5.5);
+    camera.position.set(Math.cos(orbit) * 6.2, 3.35, Math.sin(orbit) * 6.2);
     camera.lookAt(0, 0.5, 0);
 
-    // Each station fires in turn; its rays flash, then fade.
+    // 1. Satellite pass. The swath sweeps the tile first and the surveyed
+    //    footprints appear under it — this is what the ground stations then
+    //    have something to refine.
+    const pass = Math.min(1, Math.max(0, elapsed / SAT_PASS));
+    mats.swath.opacity = 0.5 * Math.sin(Math.PI * pass) + 0.06;
+    mats.sat.opacity = 0.35 + 0.55 * Math.sin(Math.PI * Math.min(1, pass * 1.2));
+
+    // Footprints land one after another as the swath crosses them.
+    footprints.forEach((fp, i) => {
+      const at = SAT_PASS * (0.25 + (i / footprints.length) * 0.6);
+      fp.material = mats.plan;
+      fp.visible = elapsed >= at;
+    });
+    mats.plan.opacity = 0.75 * Math.min(1, Math.max(0, (elapsed - SAT_PASS * 0.25) / 0.6));
+
+    // 2. Ground stations fire in turn; rays flash, then fade.
     for (let i = 0; i < stations.length; i++) {
       const st = stations[i];
-      const since = elapsed - (i / STATIONS) * CAPTURE;
+      const since = elapsed - SAT_PASS - (i / STATIONS) * (CAPTURE - SAT_PASS);
       const fired = since >= 0;
       const flash = fired ? Math.max(0, 1 - since / 1.1) : 0;
       st.rays.material.opacity = flash * 0.5;
@@ -210,13 +303,25 @@ export async function createReconstruction({ canvas, token, onMotionChange }) {
         0.25 + (fired ? 0.55 * Math.max(0, 1 - since / 2.2) : 0);
     }
 
-    // Points accumulate over the capture window; then the edges resolve.
-    const fill = Math.min(1, Math.max(0, elapsed / CAPTURE));
+    // 3. Points accumulate across the station window.
+    const fill = Math.min(1, Math.max(0, (elapsed - SAT_PASS) / (CAPTURE - SAT_PASS)));
     cloudGeo.setDrawRange(0, Math.floor(fill * CLOUD));
 
+    // 4. Buildings extrude out of their own footprints. Each starts a beat
+    //    after the last, so the site completes rather than snapping on.
     const solved = Math.min(1, Math.max(0, (elapsed - CAPTURE) / 2.4));
-    mats.edge.opacity = solved * 0.85;
+    mats.edge.opacity = solved > 0 ? 0.85 : 0;
     mats.pts.opacity = 0.95 - solved * 0.45;
+
+    shells.forEach((s, i) => {
+      const stagger = i * 0.16;
+      const g = Math.min(1, Math.max(0, (solved - stagger) / (1 - stagger || 1)));
+      // Eased so the rise settles instead of stopping dead.
+      const e = g * g * (3 - 2 * g);
+      s.mesh.visible = e > 0.001;
+      s.mesh.scale.y = Math.max(0.001, e);
+      s.mesh.position.y = (s.height / 2) * e;
+    });
   }
 
   function frame(now) {
