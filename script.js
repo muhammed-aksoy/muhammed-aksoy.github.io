@@ -61,31 +61,31 @@
       title: "Open-World SAR Reliability Study",
       details: [
         { label: "THE PROBLEM", text: "Open-world recognition needs both an accurate classifier and a trustworthy signal for inputs outside its learned operating envelope. Ordinary confidence scores degrade sharply once a known target appears in an unseen configuration." },
-        { label: "MY ROLE", text: "Designed the training objectives under study, trained SwinV2-Tiny variants across five random seeds, and built the matched evaluation pipeline used to compare detector readouts fairly." },
+        { label: "MY ROLE", text: "Designed the training objectives under study, trained SwinV2-Tiny variants across ten random seeds, and built the matched evaluation pipeline used to compare detector readouts fairly." },
         { label: "PROCESS", text: "Paired energy-based regularization with structured representation constraints, then compared several post-hoc detector readouts under one matched protocol on held-out target variants and a controlled open-set suite." },
-        { label: "VERIFIED OUTCOME", text: "The best configuration improved substantially over the vanilla baseline on both evaluation suites, and the study isolates cross-angle transfer as the key remaining limitation. Exact figures are withheld until review concludes — available on request." }
+        { label: "VERIFIED OUTCOME", text: "A ten-seed audit over 26 configurations found that the post-hoc readout, not the training objective, decides same-family rejection — and that no single readout stays strongest across configuration, angle, and external-domain shift. The result revises the apparent difficulty of the problem rather than beating a leaderboard. Exact figures are withheld until review concludes — available on request." }
       ],
       tags: ["OOD Detection", "Calibration", "Open-Set", "SAR ATR", "SwinV2"],
       note: "Paper under review"
     },
     sage: {
-      status: "Under double-blind review",
+      status: "In preparation",
       title: "Explanation Reliability & Auditing Framework",
       details: [
         { label: "THE PROBLEM", text: "Post-hoc explanations can be unfaithful or misleading when presented without quality control, attribution auditing, or risk calibration under domain shift." },
         { label: "MY ROLE", text: "Designed explanation auditing protocols and intrinsic evidence pathways, establishing faithfulness, stability, and sanity benchmarks." },
         { label: "PROCESS", text: "Built calibrated explanation gating that routes explanations to trusted, review, or reject states under controlled risk thresholds." },
-        { label: "VERIFIED OUTCOME", text: "Established task-aligned explanation reliability under domain shift, giving decision-makers calibrated confidence in both predictions and their supporting explanations." }
+        { label: "VERIFIED OUTCOME", text: "A fail-closed structural diagnostic that detects when an explanation path bypasses the computation it claims to describe, under an explicitly declared intervention contract. Broader faithfulness and defect-prevalence claims are deliberately out of scope pending an independent third-party corpus." }
       ],
       tags: ["XAI", "Calibration", "Risk Control", "Attribution"],
-      note: "Details withheld pending double-blind review"
+      note: "Manuscript in preparation"
     },
     channel: {
       status: "In preparation",
       title: "Neural Channel Estimation",
       details: [
         { label: "THE PROBLEM", text: "Fractional delay-Doppler channels in OTFS systems require accurate path parameter estimation, but conventional methods struggle with continuous unordered path atoms and finite transceiver effects." },
-        { label: "MY ROLE", text: "Co-developed the neural-assisted parametric estimation framework, implementing deterministic multi-view pilot representations and the differentiable transceiver reconstruction layer." },
+        { label: "MY ROLE", text: "Leading the work: defined the multi-domain pilot-view formulation, and implemented the deterministic multi-view pilot representations and the differentiable transceiver reconstruction layer." },
         { label: "PROCESS", text: "Combined deterministic DD/Zak, TF, DAFT, and delay-time pilot views with neural unordered path-set prediction, analytical least-squares gain solving, and transceiver-matched channel reconstruction." },
         { label: "VERIFIED OUTCOME", text: "Achieved improved BER and NMSE compared with conventional OTFS channel estimation methods across a range of fractional delay-Doppler channel scenarios." }
       ],
